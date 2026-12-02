@@ -382,23 +382,64 @@ function descansoOk(fimAnt,iniProx){return (24-hFim(fimAnt))+hIni(iniProx)>=11;}
 function permutacoes(n,k){const out=[];const rec=(cur,used)=>{if(cur.length===n){out.push(cur.slice());return;}for(let d=0;d<k;d++)if(!used[d]){used[d]=1;cur.push(d);rec(cur,used);cur.pop();used[d]=0;}};rec([],[]);return out;}
 /* Quem pega cada turno de fim de semana na semana W (só professores fixos; o folguista não entra).
    Não depende das folgas de dia útil, para a regra "domingo trabalhado = segunda de folga" poder valer na semana seguinte. */
-function fimDeSemana(W){
-  const P=profs(), slots=fdsSlots(); const k=Math.min(slots.length,P.length);
-  if(!k)return {porSlot:[],aviso:""};
-  const cand=[...Array(k)].map((_,j)=>mod(k*W+j,P.length));
-  let melhor=null,ms=-1;
+/* rodízio padrão: 3 professores seguidos por semana; quem pega domingo é o que volta no fim de semana seguinte */
+function fdsMontar(W,membros,obrig){
+  const P=profs(), slots=fdsSlots(); const k=Math.min(slots.length,P.length,membros.length);
+  if(!k)return {porSlot:[],aviso:"",obrig:[]};
+  const prox=new Set([...Array(k)].map((_,j)=>mod(k*(W+1)+j,P.length)));
+  const padraoDom=mod(k*W,P.length);
+  let melhor=null,ms=-1e9;
   for(const perm of permutacoes(k,k)){
     let ok=true,sc=0;
-    perm.forEach((ci,si)=>{const s=slots[si],p=P[cand[ci]];
+    perm.forEach((ci,si)=>{const s=slots[si],pi=membros[ci],p=P[pi];
       /* sábado: a pessoa pode ter trabalhado na sexta; precisa de 11h de descanso */
       if(s.dia!==0&&!descansoOk(p.fim,s.i))ok=false;
-      /* domingo fica com quem volta no fim de semana seguinte: assim a folga dele cai de quarta a sexta da semana seguinte */
-      if(s.dia===0&&ci===0)sc+=100; else if(ci===si)sc++;});
+      if(s.dia===0){if(pi===padraoDom)sc+=100;else if(prox.has(pi))sc+=50;}
+      else if(ci===si)sc++;});
     if(ok&&sc>ms){ms=sc;melhor=perm;}
   }
   const aviso=melhor?"":"Fim de semana sem combinação com 11h de descanso: confira os horários do sábado.";
   if(!melhor)melhor=[...Array(k)].map((_,i)=>i);
-  return {porSlot:slots.slice(0,k).map((s,si)=>({s,pi:cand[melhor[si]]})),aviso};
+  return {porSlot:slots.slice(0,k).map((s,si)=>({s,pi:membros[melhor[si]]})),aviso,obrig};
+}
+function fdsPadrao(W){const P=profs(),k=Math.min(fdsSlots().length,P.length);return fdsMontar(W,[...Array(k)].map((_,j)=>mod(k*W+j,P.length)),[]);}
+const segDe=W=>new Date(2024,0,1+7*W);
+/* semana sem nada mexido à mão (evento, ajuste, mês salvo): segue o rodízio padrão */
+function semanaLimpa(W){
+  const seg=segDe(W),dias=[...Array(7)].map((_,j)=>ymd(addDias(seg,j)));
+  if(dias.some(ds=>byId("diasEspeciais",ds)))return false;
+  if(S.ajustes.some(a=>dias.includes(a.data)))return false;
+  if([0,6].some(j=>byId("escalasFaixa",mesKey(addDias(seg,j)))))return false;
+  return true;
+}
+/* folgas de verdade de um professor numa semana (dia fechado e atestado/falta não contam como folga) */
+function folgasReais(pid,W){
+  const seg=segDe(W);let f=0;
+  for(let j=0;j<7;j++){const d=addDias(seg,j),ds=ymd(d);const esp=byId("diasEspeciais",ds);
+    if(esp&&esp.tipo==="fechado")continue; if(ausenteEm(pid,ds))continue;
+    if(!escalaDia(d).some(x=>x.p===pid))f++;}
+  return f;
+}
+/* Quem pega cada turno de fim de semana na semana W (só professores fixos; o folguista não entra).
+   - quem trabalhou no domingo passado volta neste fim de semana (a folga dele cai de quarta a sexta);
+   - quem ficou com 3 folgas ou mais na semana passada (evento, ajuste...) trabalha obrigatoriamente neste fim de semana. */
+const fdsCalc=new Set();
+function fimDeSemana(W){
+  const key="F"+W; if(cacheSem.has(key))return cacheSem.get(key);
+  if(fdsCalc.has(W))return fdsPadrao(W);
+  let limpo=true;for(let k=1;k<=3;k++)if(!semanaLimpa(W-k)){limpo=false;break;}
+  if(limpo){const r=fdsPadrao(W);cacheSem.set(key,r);return r;}
+  fdsCalc.add(W);
+  try{
+    const P=profs(),k=Math.min(fdsSlots().length,P.length);
+    const padrao=[...Array(k)].map((_,j)=>mod(k*W+j,P.length));
+    const ant=fimDeSemana(W-1);
+    const domAnt=ant.porSlot.filter(x=>x.s.dia===0).map(x=>x.pi);
+    const tres=P.map((p,pi)=>({pi,f:folgasReais(p.id,W-1)})).filter(x=>x.f>=3&&x.pi<5).sort((a,b)=>b.f-a.f).map(x=>x.pi);
+    const membros=[];[...domAnt,...tres,...padrao].forEach(pi=>{if(membros.length<k&&!membros.includes(pi))membros.push(pi);});
+    const r=fdsMontar(W,membros,tres.filter(pi=>membros.includes(pi)));
+    cacheSem.set(key,r);return r;
+  } finally{fdsCalc.delete(W);}
 }
 function gerarSemana(seg){
   const key=ymd(seg); if(cacheSem.has(key))return cacheSem.get(key);
@@ -459,6 +500,7 @@ function gerarSemana(seg){
   }
   /* 3) fim de semana: rodízio entre os professores fixos (o folguista não entra) */
   const fds=fdsW; if(fds.aviso)avisos.push(fds.aviso);
+  (fds.obrig||[]).forEach(pi=>avisos.push(`${P[pi].nome} ficou com 3 folgas na semana passada: trabalha neste fim de semana.`));
   fds.porSlot.forEach(({s,pi})=>{const dIdx=s.dia===0?6:5;dias[dIdx].push({p:P[pi].id,i:s.i,f:s.f,t:"fds"});
     /* o estagiário do professor faz o mesmo turno de fim de semana com ele */
     E.filter(e=>e.parId===P[pi].id).forEach(e=>dias[dIdx].push({p:e.id,i:s.i,f:s.f,t:"fds"}));});
