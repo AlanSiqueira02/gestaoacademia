@@ -202,9 +202,11 @@ table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
     <div class="lbl">Escala</div>
     <button data-v="escala">Escala do mês</button>
     <button data-v="ausencias">Atestados e faltas</button>
+    <button data-v="eventos">Eventos e feriados</button>
     <button data-v="equipe">Equipe e horários</button>
     <div class="backup">
       <div class="lbl">Conta</div>
+      <button data-v="conta">Minha conta</button>
       <button data-bk="sair">Sair</button>
     </div>
   </nav>
@@ -215,20 +217,20 @@ table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
 <script>
 (function(){
 "use strict";
-const COLS=["equipe","config","escalasFaixa","ausencias","ajustes"];
+const COLS=["equipe","config","escalasFaixa","ausencias","ajustes","diasEspeciais"];
 const S={}; COLS.forEach(c=>S[c]=[]);
 const LS_KEY="gestao-unidade-v1";
 let LEGADO=null; try{LEGADO=JSON.parse(localStorage.getItem(LS_KEY)||"null");}catch(e){}
 const SB_URL="https://rlbskrgsqgfdusvrdiox.supabase.co", SB_KEY="sb_publishable_DOEMv1ljEd5EarWXSvSUiw_S0P3gLVn";
 const sb=window.supabase.createClient(SB_URL,SB_KEY);
-let uid=null; const CACHE="ga-cache-v1", FILA="ga-fila-v1";
+let uid=null; const CACHE="ga-cache-v1", FILA="ga-fila-v1", CONTA_KEY="ga-conta";
 function persist(){}
 window.__app={S,COLS,persist,render:()=>{try{changed();}catch(_){render();}}};
 let db=null, memory=false;
 let view="escala";
 try{const h=location.hash.slice(1); if(h) view=h;}catch(e){}
 const hoje0=new Date();
-const ui={edit:null, mes:hoje0.getFullYear()+"-"+String(hoje0.getMonth()+1).padStart(2,"0"), pendingDel:null, zapTxt:null};
+const ui={edit:null, espRows:[], espAberto:null, mes:hoje0.getFullYear()+"-"+String(hoje0.getMonth()+1).padStart(2,"0"), pendingDel:null, zapTxt:null};
 
 /* ---------- utils ---------- */
 const $=s=>document.querySelector(s);
@@ -263,8 +265,8 @@ function salvarCache(){try{localStorage.setItem(CACHE,JSON.stringify({uid,S}));}
 let fila=[];try{fila=JSON.parse(localStorage.getItem(FILA)||"[]");}catch(e){}
 function salvarFila(){try{localStorage.setItem(FILA,JSON.stringify(fila));}catch(e){}}
 async function enviar(op){
-  if(op.t==="up"){const {error}=await sb.from("registros").upsert({owner:uid,colecao:op.c,id:op.id,dados:op.d,atualizado:new Date().toISOString()});if(error)throw error;}
-  else{const {error}=await sb.from("registros").delete().match({owner:uid,colecao:op.c,id:op.id});if(error)throw error;}
+  if(op.t==="up"){const {error}=await sb.from("registros").upsert({owner:op.o||uid,colecao:op.c,id:op.id,dados:op.d,atualizado:new Date().toISOString()});if(error)throw error;}
+  else{const {error}=await sb.from("registros").delete().match({owner:op.o||uid,colecao:op.c,id:op.id});if(error)throw error;}
 }
 let esvaziando=false;
 async function esvaziar(){
@@ -273,20 +275,74 @@ async function esvaziar(){
   catch(e){setStatus("Sem internet · "+fila.length+" alteração(ões) aguardando");}
   esvaziando=false;
 }
-function gravar(op){fila=fila.filter(x=>!(x.c===op.c&&x.id===op.id));fila.push(op);salvarFila();salvarCache();esvaziar();}
+function gravar(op){op.o=uid;fila=fila.filter(x=>!(x.c===op.c&&x.id===op.id));fila.push(op);salvarFila();salvarCache();esvaziar();}
 async function add(col,data){data={...data,criadoEm:new Date().toISOString()};const id=novoId();S[col].push({id,...data});changed();gravar({t:"up",c:col,id,d:data});return id;}
 async function setDoc(col,id,data){const i=S[col].findIndex(x=>x.id===id);const r={id,...data};if(i>=0)S[col][i]=r;else S[col].push(r);changed();gravar({t:"up",c:col,id,d:limpo(r)});}
 async function upd(col,id,data){const o=byId(col,id);if(!o)return;Object.assign(o,data);changed();gravar({t:"up",c:col,id,d:limpo(o)});}
 async function del(col,id){S[col]=S[col].filter(x=>x.id!==id);changed();gravar({t:"del",c:col,id});}
 async function carregar(){
   const rows=[];let de=0;
-  for(;;){const {data,error}=await sb.from("registros").select("colecao,id,dados").in("colecao",COLS).range(de,de+999);if(error)throw error;rows.push(...data);if(data.length<1000)break;de+=1000;}
+  for(;;){const {data,error}=await sb.from("registros").select("colecao,id,dados").eq("owner",uid).in("colecao",COLS).range(de,de+999);if(error)throw error;rows.push(...data);if(data.length<1000)break;de+=1000;}
   COLS.forEach(c=>S[c]=[]);
   rows.forEach(r=>{if(S[r.colecao])S[r.colecao].push({id:r.id,...r.dados});});
   fila.forEach(op=>{const arr=S[op.c];if(!arr)return;const i=arr.findIndex(x=>x.id===op.id);
     if(op.t==="del"){if(i>=0)arr.splice(i,1);}else{const r={id:op.id,...op.d};if(i>=0)arr[i]=r;else arr.push(r);}});
   salvarCache();
 }
+/* ---------- conta: várias pessoas na mesma nuvem, trocar e-mail e senha ---------- */
+let eu=null, contas=[];
+ui.acessos=[];
+async function escolherConta(ses){
+  eu=ses.user.id; ui.email=ses.user.email;
+  try{const {data}=await sb.rpc("minhas_contas");contas=(data||[]).map(c=>({dono:c.dono,email:c.email,propria:!!c.propria}));}catch(e){contas=[];}
+  if(!contas.length)contas=[{dono:eu,email:ses.user.email,propria:true}];
+  let pref=null;try{pref=localStorage.getItem(CONTA_KEY);}catch(e){}
+  let c=contas.find(x=>x.dono===pref);
+  if(!c&&contas.length>1){
+    /* abre a conta que tem os dados deste app: primeiro a própria, depois as compartilhadas */
+    const ordem=contas.filter(x=>x.propria).concat(contas.filter(x=>!x.propria));
+    for(const x of ordem){try{const {data}=await sb.from("registros").select("id").eq("owner",x.dono).in("colecao",COLS).limit(1);if(data&&data.length){c=x;break;}}catch(e){}}
+  }
+  c=c||contas.find(x=>x.propria)||contas[0];
+  uid=c.dono;
+  carregarAcessos();
+}
+async function carregarAcessos(){try{const {data}=await sb.from("acessos").select("email").eq("dono",eu);ui.acessos=(data||[]).map(x=>x.email);}catch(e){}}
+function contaAtual(){return contas.find(c=>c.dono===uid)||{propria:true,email:ui.email};}
+function htmlConta(){
+  const at=contaAtual();
+  return `<div class="panel"><h2>Minha conta</h2>
+    <div>Você entrou como <b>${esc(ui.email||"")}</b>.</div>
+    ${contas.length>1?`<label class="f" style="max-width:420px">Dados que você está vendo<select id="ctSel">${contas.map(c=>`<option value="${esc(c.dono)}" ${c.dono===uid?"selected":""}>${esc(c.propria?"Minha conta ("+c.email+")":"Conta de "+c.email)}</option>`).join("")}</select></label>`:""}
+    ${!at.propria?`<div class="note">Você está vendo e editando os dados de <b>${esc(at.email)}</b>. Tudo que você muda aparece para essa pessoa também.</div>`:""}
+    <form id="fSenha" class="row"><label class="f" style="flex:1 1 200px">Nova senha<input type="password" id="ctSenha" minlength="8" required autocomplete="new-password" placeholder="mínimo 8 caracteres"></label><button class="btn">Trocar senha</button></form>
+    <form id="fEmail" class="row"><label class="f" style="flex:1 1 240px">Novo e-mail<input type="email" id="ctEmail" required autocomplete="email"></label><button class="btn">Trocar e-mail</button></form>
+    <span class="muted" style="font-size:.78rem">Ao trocar o e-mail, chega um link de confirmação no e-mail novo (às vezes também no antigo). A troca só vale depois de clicar no link. Até lá, continue entrando com o e-mail de agora.</span>
+  </div>
+  <div class="panel"><h2>Quem mais pode ver e editar a minha conta</h2>
+    <span class="muted" style="font-size:.85rem">Coloque o e-mail de quem pode entrar com o próprio login e ver e editar os seus dados, sem usar a sua senha. A pessoa precisa ter um login criado no Supabase com esse e-mail.</span>
+    ${ui.acessos.length?`<table class="list"><tbody>${ui.acessos.map(e=>`<tr><td><b>${esc(e)}</b></td><td style="text-align:right"><button class="btn sm ghost" data-acrem="${esc(e)}">Tirar acesso</button></td></tr>`).join("")}</tbody></table>`:`<div class="empty">Só você acessa a sua conta.</div>`}
+    <form id="fAcesso" class="row"><label class="f" style="flex:1 1 240px">E-mail da pessoa<input type="email" id="acEmail" required placeholder="ex.: nome@gmail.com"></label><button class="btn pri">Dar acesso</button></form>
+  </div>`;
+}
+document.addEventListener("change",e=>{if(e.target.id==="ctSel"){try{localStorage.setItem(CONTA_KEY,e.target.value);}catch(_){}location.reload();}});
+document.addEventListener("submit",async e=>{
+  const id=e.target.id; if(!["fSenha","fEmail","fAcesso"].includes(id))return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  if(id==="fSenha"){const {error}=await sb.auth.updateUser({password:document.getElementById("ctSenha").value});toast(error?"Não foi possível trocar a senha: "+error.message:"Senha trocada.");if(!error)document.getElementById("ctSenha").value="";}
+  if(id==="fEmail"){const novo=document.getElementById("ctEmail").value.trim();const {error}=await sb.auth.updateUser({email:novo},{emailRedirectTo:location.href.split("#")[0].split("?")[0]});
+    toast(error?"Não foi possível trocar o e-mail: "+error.message:"Enviamos um link de confirmação para "+novo+". A troca vale depois de clicar nele.");}
+  if(id==="fAcesso"){const em=document.getElementById("acEmail").value.trim().toLowerCase();
+    if(em===String(ui.email||"").toLowerCase()){toast("Esse já é o seu e-mail.");return;}
+    const {error}=await sb.from("acessos").insert({dono:eu,email:em});
+    if(error&&!/duplicate/i.test(error.message)){toast("Não foi possível dar acesso: "+error.message);return;}
+    await carregarAcessos();render();toast(em+" agora pode entrar e ver os seus dados.");}
+},true);
+document.addEventListener("click",async e=>{
+  const b=e.target.closest("button[data-acrem]");if(!b)return;
+  await sb.from("acessos").delete().match({dono:eu,email:b.dataset.acrem});await carregarAcessos();render();toast("Acesso retirado.");
+});
+
 /* primeira vez na nuvem: manda o que já estava no aparelho; e corrige nomes antigos */
 function migrar(){
   if(!S.equipe.length&&LEGADO&&Array.isArray(LEGADO.equipe)&&LEGADO.equipe.length){
@@ -374,8 +430,29 @@ function gerarSemana(seg){
   fds.porSlot.forEach(({s,pi})=>{const dIdx=s.dia===0?6:5;dias[dIdx].push({p:P[pi].id,i:s.i,f:s.f,t:"fds"});});
   const r={dias,avisos}; cacheSem.set(key,r); return r;
 }
+/* Evento: a academia funciona só das "abre" às "fecha". Fica quem já estava escalado nesse horário, com o turno cortado
+   para o horário do evento. Se ninguém estava escalado nesse horário, o primeiro professor do dia faz o evento. */
+function escalaEvento(d,esp){
+  const a=hIni(esp.abre), b=hFim(esp.fecha), fd=d.getDay()===0||d.getDay()===6;
+  const hh=h=>pad(Math.floor(h)%24)+":"+pad(Math.round((h%1)*60));
+  const base=baseNormal(d);
+  let out=base.map(x=>({...x,i:hh(Math.max(hIni(x.i),a)),f:hh(Math.min(hFim(x.f),b)),_ok:Math.min(hFim(x.f),b)>Math.max(hIni(x.i),a)})).filter(x=>x._ok).map(x=>{delete x._ok;return x;});
+  const temProf=out.some(x=>{const pp=byId("equipe",x.p);return pp&&pp.funcao!=="estagiario";});
+  if(!temProf){const P=profs();const prim=base.map(x=>byId("equipe",x.p)).find(pp=>pp&&pp.funcao!=="estagiario")||P[0];
+    if(prim)out.push({p:prim.id,i:esp.abre,f:esp.fecha,t:fd?"fds":"faixa"});}
+  return out;
+}
 /* escala base de um dia: a salva (congelada) tem prioridade sobre a automática */
 function baseDia(d){
+  /* dia especial (feriado, confraternização, horário reduzido): vale mais que a escala automática e a salva */
+  const esp=byId("diasEspeciais",ymd(d));
+  if(esp){if(esp.tipo==="fechado")return [];const fd=d.getDay()===0||d.getDay()===6;
+    if(esp.tipo==="evento")return escalaEvento(d,esp);
+    return (esp.turnos||[]).filter(t=>t.p&&byId("equipe",t.p)).map(t=>({p:t.p,i:t.i,f:t.f,t:fd?"fds":"faixa"}));}
+  return baseNormal(d);
+}
+/* escala normal do dia (salva ou automática), sem dias especiais */
+function baseNormal(d){
   const sv=byId("escalasFaixa",mesKey(d));
   if(sv&&sv.dias&&sv.dias[d.getDate()])return sv.dias[d.getDate()];
   if(sv&&sv.dias)return [];
@@ -538,7 +615,26 @@ function editorDia(){
       <label class="f" style="flex:1 1 220px">Quem cobre<select id="ausSub"><option value="">Automático (o app escolhe)</option>${todosOrd().filter(x=>x.funcao!=="estagiario"&&x.id!==p.id).map(x=>`<option value="${esc(x.id)}">${esc(x.nome)}${x.funcao==="folguista"?" (folguista)":""}${trabalhaBase(x.id,d).length?" · já trabalha nesse dia":""}</option>`).join("")}</select></label>
       <button class="btn sm pri" data-ausdia="falta">Registrar falta</button><button class="btn sm" data-ausdia="atestado">Registrar atestado</button></div>`
     :!aus?`<div class="row"><span class="muted mini">Faltou ou pegou atestado?</span><button class="btn sm" data-ausdia="falta">Registrar falta hoje</button><button class="btn sm" data-ausdia="atestado">Registrar atestado</button></div>`:""}
+    ${painelEspecial(d)}
   </div>`;
+}
+function painelEspecial(d){
+  const ds=ymd(d), esp=byId("diasEspeciais",ds);
+  if(ui.espAberto!==ds)return `<div class="row" style="align-items:center;border-top:1px solid var(--line);padding-top:10px">
+    ${esp?`<span class="pill warn">${esp.tipo==="evento"?"Evento":"Dia especial"}${esp.motivo?": "+esc(esp.motivo):""}${esp.tipo==="fechado"?" · academia fechada":esp.tipo==="evento"?" · das "+fh(esp.abre)+" às "+fh(esp.fecha):""}</span>`:`<span class="muted mini">Feriado, confraternização ou horário diferente?</span>`}
+    <button class="btn sm" data-espabrir="${ds}">${esp?"Editar o funcionamento deste dia":"Mudar o funcionamento deste dia"}</button></div>`;
+  const pessoas=todosOrd().filter(x=>x.funcao!=="estagiario");
+  return `<form id="fEsp" style="border-top:1px solid var(--line);padding-top:10px;display:flex;flex-direction:column;gap:10px">
+    <b>Funcionamento de ${DSEML[d.getDay()].toLowerCase()} ${br(d)}</b>
+    <div class="row"><label class="f" style="flex:1 1 220px">Motivo<input id="espMot" value="${esc((esp&&esp.motivo)||"")}" placeholder="Ex.: Confraternização, Feriado de Natal"></label>
+      <label class="f">A academia<select id="espTipo"><option value="aberto">abre em horário especial</option><option value="fechado" ${esp&&esp.tipo==="fechado"?"selected":""}>fica fechada</option></select></label></div>
+    <span class="muted mini">Quem trabalha neste dia e em que horário. Só vale para este dia; o resto da escala continua automático.</span>
+    ${ui.espRows.map((r,k)=>`<div class="row" style="align-items:flex-end"><label class="f" style="flex:1 1 200px">Quem<select data-er="${k}|p"><option value="">Escolha</option>${pessoas.map(x=>`<option value="${esc(x.id)}" ${x.id===r.p?"selected":""}>${esc(x.nome)}${x.funcao==="folguista"?" (folguista)":""}</option>`).join("")}</select></label>
+      <label class="f">Entrada<input type="time" data-er="${k}|i" value="${esc(r.i)}"></label><label class="f">Saída<input type="time" data-er="${k}|f" value="${esc(r.f)}"></label>
+      <button type="button" class="btn sm ghost" data-errem="${k}">Remover</button></div>`).join("")}
+    <div class="row"><button type="button" class="btn sm" id="espAdd">+ Turno</button><button class="btn pri">Salvar este dia</button>
+      ${esp?`<button type="button" class="btn" data-espdel="${ds}">Voltar ao normal</button>`:""}<button type="button" class="btn ghost" id="espFechar">Cancelar</button></div>
+  </form>`;
 }
 function viewEscala(){
   const [y,m]=ui.mes.split("-").map(Number);
@@ -583,6 +679,7 @@ function viewEscala(){
       return `<tr><td class="n">${esc(p.nome)}${p.funcao==="professor"?`<small>${esc(faixa(p.inicio,p.fim))}</small>`:""}</td>${ds.map(d=>celula(p,d,d.getMonth()!==m-1)).join("")}<td class="h ${c.prob.length?"alerta":""}" title="${esc(c.prob.join("; "))}">${fmtH(c.horas)}</td></tr>`;}).join(""):"";
     h+=`<div class="panel"><div class="row" style="justify-content:space-between;align-items:center"><h2>Semana ${wi+1} <span class="muted" style="font-weight:400;font-size:.85rem">${br(ds[0])} a ${br(ds[6])}</span></h2>
       ${g.avisos.length&&!byId("escalasFaixa",ui.mes)?g.avisos.map(a=>`<span class="pill warn">${esc(a)}</span>`).join(" "):""}
+      ${ds.filter(d=>byId("diasEspeciais",ymd(d))).map(d=>{const e=byId("diasEspeciais",ymd(d));return `<span class="pill warn">${DSEM[d.getDay()]} ${br(d)}: ${esc(e.motivo||"dia especial")}${e.tipo==="fechado"?" (fechado)":""}</span>`;}).join(" ")}
       ${(()=>{const desc=ds.flatMap(d=>escalaDia(d).filter(x=>x.t==="descoberto").map(x=>`${DSEM[d.getDay()]} ${br(d)} ${faixa(x.i,x.f)}`));return desc.length?`<span class="pill bad">Sem professor: ${esc(desc.join(" · "))}</span>`:"";})()}</div>
       ${ui.edit&&ds.some(d=>ymd(d)===ui.edit.ds)?editorDia():""}
       <div class="scroll"><table class="wk"><thead><tr>${head}</tr></thead><tbody>${grupo(profs(),"Professores")}${grupo(folguistas(),"Folguista")}${grupo(estagiarios(),"Estagiários")}</tbody></table></div></div>`;
@@ -626,6 +723,31 @@ function viewEquipe(){
 }
 
 /* ---------- view: atestados e faltas ---------- */
+function viewEventos(){
+  const hoje=ymd(new Date());
+  const lista=S.diasEspeciais.slice().sort((a,b)=>a.data.localeCompare(b.data));
+  const fut=lista.filter(e=>e.data>=hoje), pas=lista.filter(e=>e.data<hoje).reverse().slice(0,10);
+  const dt=s=>{const d=new Date(+s.slice(0,4),+s.slice(5,7)-1,+s.slice(8,10));return DSEML[d.getDay()]+", "+s.split("-").reverse().join("/");};
+  const desc=e=>e.tipo==="fechado"?"Academia fechada":e.tipo==="evento"?`Abre das ${fh(e.abre)} às ${fh(e.fecha)}`:`Escala montada à mão (${(e.turnos||[]).length} turno(s))`;
+  const quem=e=>{const d=new Date(+e.data.slice(0,4),+e.data.slice(5,7)-1,+e.data.slice(8,10));return escalaDia(d).filter(x=>x.p&&(byId("equipe",x.p)||{}).funcao!=="estagiario").map(x=>`${(byId("equipe",x.p)||{}).nome||"?"} ${faixa(x.i,x.f)}`).join(" · ")||"ninguém";};
+  const linha=e=>`<tr><td><b>${esc(dt(e.data))}</b></td><td>${esc(e.motivo||"—")}</td><td>${esc(desc(e))}</td><td class="mini">${esc(quem(e))}</td><td style="white-space:nowrap"><button class="btn sm" data-evver="${esc(e.data)}">Ver na escala</button> ${delBtn("diasEspeciais",e.data)}</td></tr>`;
+  return `<div><div class="crumb">Escala 5x2 · Educação física</div><h1>Eventos e feriados</h1>
+  <div class="muted">Escolha o dia e o horário em que a academia funciona. A escala daquele dia se ajusta sozinha: fica quem já estava escalado no horário do evento. O resto continua automático.</div></div>
+  <div class="panel"><h2>Novo evento</h2>
+    <form id="fEvento" class="row">
+      <label class="f">Dia<input type="date" id="evData" required value="${hoje}"></label>
+      <label class="f" style="flex:1 1 220px">Nome do evento<input id="evNome" required placeholder="Ex.: Confraternização, Feriado de Natal"></label>
+      <label class="f">A academia<select id="evTipo"><option value="evento">funciona em horário especial</option><option value="fechado">fica fechada</option></select></label>
+      <label class="f">Abre às<input type="time" id="evAbre" value="08:00"></label>
+      <label class="f">Fecha às<input type="time" id="evFecha" value="13:00"></label>
+      <button class="btn pri">Salvar evento</button></form>
+    <span class="muted mini">Quer escolher quem trabalha no evento? Depois de salvar, clique em "Ver na escala", clique no dia e use "Editar o funcionamento deste dia".</span>
+  </div>
+  <div class="panel"><h2>Próximos eventos <span class="pill">${fut.length}</span></h2>
+    ${fut.length?`<div class="scroll"><table class="list"><thead><tr><th>Dia</th><th>Evento</th><th>Funcionamento</th><th>Quem trabalha</th><th></th></tr></thead><tbody>${fut.map(linha).join("")}</tbody></table></div>`:`<div class="empty">Nenhum evento marcado.</div>`}
+  </div>
+  ${pas.length?`<div class="panel"><h2>Eventos passados</h2><div class="scroll"><table class="list"><tbody>${pas.map(linha).join("")}</tbody></table></div></div>`:""}`;
+}
 function viewAusencias(){
   const T=todosOrd(); const hoje=ymd(new Date());
   const lista=S.ausencias.slice().sort((a,b)=>b.inicio.localeCompare(a.inicio));
@@ -809,7 +931,8 @@ function gerarPdfEditavel(){
 }
 
 /* ---------- render ---------- */
-const VIEWS={escala:viewEscala,ausencias:viewAusencias,equipe:viewEquipe};
+function viewConta(){return `<div><div class="crumb">Conta</div><h1>Minha conta</h1></div>`+htmlConta();}
+const VIEWS={conta:viewConta,escala:viewEscala,ausencias:viewAusencias,eventos:viewEventos,equipe:viewEquipe};
 function render(){
   if(!VIEWS[view]) view="escala";
   document.querySelectorAll(".side button").forEach(b=>b.setAttribute("aria-current",b.dataset.v===view?"page":"false"));
@@ -828,6 +951,7 @@ const v=id=>document.getElementById(id).value.trim();
 const main=$("#main");
 main.addEventListener("change",async e=>{
   const t=e.target;
+  if(t.dataset.er){const [k,c]=t.dataset.er.split("|");if(ui.espRows[+k])ui.espRows[+k][c]=t.value;return;}
   if(t.id==="mes"&&t.value){ui.mes=t.value;ui.zapTxt=null;render();return;}
   if(t.dataset.hora&&t.value){const [id,campo]=t.dataset.hora.split("|");await upd("equipe",id,{[campo]:campo==="nome"?t.value.trim():t.value});toast(campo==="nome"?"Nome atualizado":"Horário atualizado");return;}
   if(t.dataset.par!==undefined){await upd("equipe",t.dataset.par,{parId:t.value});toast("Estagiário atualizado");return;}
@@ -841,6 +965,17 @@ main.addEventListener("submit",async e=>{
     if(v("auF")<v("auI")){toast("A data final é antes da inicial.");return;}
     await add("ausencias",{pessoaId:v("auP"),tipo:v("auT"),inicio:v("auI"),fim:v("auF"),substitutoId:v("auS"),obs:v("auO")});
     toast("Registrado. A escala desses dias foi ajustada.");}
+  if(id==="fEvento"){
+    const tipo=v("evTipo"),ds=v("evData");
+    if(tipo==="evento"&&hFim(v("evFecha"))<=hIni(v("evAbre"))){toast("O horário de fechar precisa ser depois do de abrir.");return;}
+    await setDoc("diasEspeciais",ds,{data:ds,motivo:v("evNome"),tipo,abre:v("evAbre"),fecha:v("evFecha"),turnos:[]});
+    toast("Evento salvo. A escala de "+ds.split("-").reverse().join("/")+" já foi ajustada.");return;}
+  if(id==="fEsp"){
+    const ds=ui.espAberto; if(!ds)return; const tipo=v("espTipo");
+    const turnos=tipo==="fechado"?[]:ui.espRows.filter(r=>r.p).map(r=>({p:r.p,i:r.i,f:r.f}));
+    if(tipo!=="fechado"&&!turnos.length){toast("Escolha pelo menos uma pessoa, ou marque a academia como fechada.");return;}
+    await setDoc("diasEspeciais",ds,{data:ds,motivo:v("espMot"),tipo,turnos});ui.espAberto=null;
+    toast("Dia salvo. Só este dia mudou; o resto da escala continua automático.");return;}
   if(id==="fExtra"){
     const e=ui.edit; if(!e)return; if(v("exF")<=v("exI")&&v("exF")!=="00:00"){toast("A saída precisa ser depois da entrada.");return;}
     await setDoc("ajustes",e.ds+"_novo_"+e.pid,{data:e.ds,novo:true,para:e.pid,i:v("exI"),f:v("exF")});
@@ -862,6 +997,14 @@ main.addEventListener("click",async e=>{
   if(t.dataset.cel){const [ds,pid]=t.dataset.cel.split("|");ui.edit=(ui.edit&&ui.edit.ds===ds&&ui.edit.pid===pid)?null:{ds,pid};render();
     const ed=document.querySelector(".editor");ed&&ed.scrollIntoView({block:"nearest"});return;}
   if(t.id==="fecharEd"){ui.edit=null;render();return;}
+  if(t.dataset.evver){ui.mes=t.dataset.evver.slice(0,7);view="escala";try{history.replaceState(null,"","#escala");}catch(_){}render();window.scrollTo(0,0);return;}
+  if(t.dataset.espabrir){const ds=t.dataset.espabrir;const d=new Date(+ds.slice(0,4),+ds.slice(5,7)-1,+ds.slice(8,10));const esp=byId("diasEspeciais",ds);
+    ui.espRows=esp?JSON.parse(JSON.stringify(esp.turnos||[])):escalaDia(d).filter(x=>x.p&&(byId("equipe",x.p)||{}).funcao!=="estagiario").map(x=>({p:x.p,i:x.i,f:x.f}));
+    if(!ui.espRows.length)ui.espRows=[{p:"",i:"08:00",f:"13:00"}];ui.espAberto=ds;render();return;}
+  if(t.id==="espAdd"){ui.espRows.push({p:"",i:"08:00",f:"13:00"});render();return;}
+  if(t.dataset.errem!==undefined){ui.espRows.splice(+t.dataset.errem,1);render();return;}
+  if(t.id==="espFechar"){ui.espAberto=null;render();return;}
+  if(t.dataset.espdel){await del("diasEspeciais",t.dataset.espdel);ui.espAberto=null;toast("O dia voltou à escala normal.");return;}
   if(t.dataset.tirardia){const e=ui.edit;const d=new Date(+e.ds.slice(0,4),+e.ds.slice(5,7)-1,+e.ds.slice(8,10));const all=escalaDia(d);const p=byId("equipe",e.pid);
     const slot=all.find(x=>x.p===p.id);if(!slot)return;
     await setDoc("ajustes",e.ds+"_"+slot.orig,{data:e.ds,de:slot.orig,para:"__folga",i:slot.i,f:slot.f});toast("Ficou de folga neste dia. O horário ficou sem professor: escolha quem cobre clicando na célula vazia de outra pessoa.");return;}
@@ -917,7 +1060,7 @@ function mostrarLogin(msg){
 async function iniciar(){
   const {data}=await sb.auth.getSession(); const ses=data&&data.session;
   if(!ses){mostrarLogin();return;}
-  uid=ses.user.id; ui.email=ses.user.email;
+  await escolherConta(ses);
   try{const c=JSON.parse(localStorage.getItem(CACHE)||"null");if(c&&c.uid===uid)COLS.forEach(k=>S[k]=c.S[k]||[]);}catch(e){}
   document.body.classList.remove("deslogado"); changed(); setStatus("Atualizando…");
   try{await esvaziar();await carregar();migrar();setStatus(fila.length?"Sem internet · alterações aguardando":"Salvo na nuvem");changed();}
