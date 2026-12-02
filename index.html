@@ -299,8 +299,8 @@ async function escolherConta(ses){
   let pref=null;try{pref=localStorage.getItem(CONTA_KEY);}catch(e){}
   let c=contas.find(x=>x.dono===pref);
   if(!c&&contas.length>1){
-    /* abre a conta que tem os dados deste app: primeiro a própria, depois as compartilhadas */
-    const ordem=contas.filter(x=>x.propria).concat(contas.filter(x=>!x.propria));
+    /* abre a conta que tem os dados deste app: primeiro as compartilhadas, depois a própria */
+    const ordem=contas.filter(x=>!x.propria).concat(contas.filter(x=>x.propria));
     for(const x of ordem){try{const {data}=await sb.from("registros").select("id").eq("owner",x.dono).in("colecao",COLS).limit(1);if(data&&data.length){c=x;break;}}catch(e){}}
   }
   c=c||contas.find(x=>x.propria)||contas[0];
@@ -350,6 +350,13 @@ function migrar(){
     try{localStorage.setItem(LS_KEY+"-enviado",localStorage.getItem(LS_KEY)||"");localStorage.removeItem(LS_KEY);}catch(e){}
     LEGADO=null; toast("Os dados deste aparelho foram para a nuvem. Agora tudo atualiza sozinho em qualquer aparelho.");
   }
+  /* conta própria sem equipe: recupera a cópia do aparelho ou a equipe padrão da academia */
+  if(!S.equipe.length&&contaAtual().propria){
+    let rec=null;try{rec=JSON.parse(localStorage.getItem(LS_KEY+"-enviado")||"null");}catch(e){}
+    if(!(rec&&Array.isArray(rec.equipe)&&rec.equipe.length))rec={"equipe": [{"id": "p1", "nome": "Iracema", "funcao": "professor", "inicio": "05:00", "fim": "09:00"}, {"id": "p2", "nome": "Priscila", "funcao": "professor", "inicio": "08:00", "fim": "12:00"}, {"id": "p3", "nome": "Flávia", "funcao": "professor", "inicio": "12:00", "fim": "16:00"}, {"id": "p4", "nome": "Beatriz", "funcao": "professor", "inicio": "16:00", "fim": "20:00"}, {"id": "p5", "nome": "Rafael", "funcao": "professor", "inicio": "20:00", "fim": "00:00"}, {"id": "f1", "nome": "Marcelo Odaguiri", "funcao": "folguista"}, {"id": "e1", "nome": "Armstron", "funcao": "estagiario", "parId": "p1"}, {"id": "e2", "nome": "Filipe", "funcao": "estagiario", "parId": "p2"}, {"id": "e3", "nome": "Kevlin", "funcao": "estagiario", "parId": "p3"}, {"id": "e4", "nome": "Sara", "funcao": "estagiario", "parId": "p4"}, {"id": "e5", "nome": "Caetano", "funcao": "estagiario", "parId": "p5"}], "config": [{"id": "fds", "slots": [{"dia": 6, "i": "08:00", "f": "13:00"}, {"dia": 6, "i": "13:00", "f": "18:00"}, {"dia": 0, "i": "08:00", "f": "13:00"}]}]};
+    COLS.forEach(c=>(rec[c]||[]).forEach(x=>{if(x&&x.id){S[c].push(x);gravar({t:"up",c,id:x.id,d:limpo(x)});}}));
+    toast("Equipe da academia restaurada. A escala foi montada de novo automaticamente.");
+  }
   S.equipe.forEach(x=>{if(x&&x.funcao==="professor"&&/^bernardo$/i.test(String(x.nome||"").trim()))upd("equipe",x.id,{nome:"Beatriz"});});
 }
 
@@ -363,7 +370,8 @@ function fdsSlots(){const c=byId("config","fds");return (c&&Array.isArray(c.slot
 
 /* ---------- gerador ----------
    Regras (EC 141/2026 e CLT):
-   - cada professor fixo trabalha na sua faixa de seg a sex e tem 1 folga por semana num dia útil; o folguista cobre essa faixa;
+   - o folguista trabalha de seg a sex: seg e ter faz o horário de reforço (coringa), de qua a sex cobre as folgas;
+   - quem pega fim de semana folga o outro dia do fim de semana + um dia entre quarta e sexta; quem trabalhou domingo folga na segunda;
    - os turnos de sábado e domingo giram entre os professores fixos (cada um faz no máximo 1 por semana);
    - quem não pega fim de semana folga sábado e domingo; quem pega folga o outro dia do fim de semana → sempre 2+ folgas;
    - 11h de descanso entre um dia e outro (por isso a ordem das folgas na semana é escolhida com cuidado);
@@ -396,37 +404,56 @@ function gerarSemana(seg){
   const W=semanaGlobal(seg), P=profs(), F=folguistas(), E=estagiarios(), slots=fdsSlots();
   const dias=[...Array(7)].map(()=>[]); const avisos=[];
   const n=Math.min(P.length,5);
-  /* 1) dia útil de folga de cada professor (0=seg..4=sex) */
+  /* 1) folgas de dia útil (0=seg..4=sex).
+     - quem trabalhou no domingo da semana anterior folga nesta segunda (o folguista cobre);
+     - quem pega turno de fim de semana folga o outro dia do fim de semana + um dia entre quarta e sexta (o folguista cobre);
+     - quem não pega fim de semana folga sábado e domingo e trabalha de segunda a sexta. */
   let folgaDia=new Array(P.length).fill(-1);
-  /* quem trabalhou no domingo da semana anterior folga nesta segunda */
-  const domAnt=fimDeSemana(W-1).porSlot.filter(x=>x.s.dia===0).map(x=>x.pi);
-  if(n&&F.length){
-    let best=null,bs=-1;
-    for(const perm of permutacoes(n,5)){
-      if(domAnt.some(pi=>pi<n&&perm[pi]!==0))continue;
-      /* o folguista cobre as faixas em sequência: precisa de 11h de descanso entre dias seguidos */
-      const porDia=[];perm.forEach((d,i)=>porDia[d]=P[i]);
-      let ok=true;for(let d=0;d<4;d++){const a=porDia[d],b=porDia[d+1];if(a&&b&&!descansoOk(a.fim,b.inicio)){ok=false;break;}}
-      if(!ok)continue;
-      let sc=0;perm.forEach((d,i)=>{if(d===mod(i+W,5))sc+=10;else sc+=5-Math.min(mod(d-(i+W),5),mod((i+W)-d,5));});
-      if(sc>bs){bs=sc;best=perm;}
-    }
-    if(!best){avisos.push("Não deu para dar folga na segunda a quem trabalhou no domingo sem quebrar as 11h de descanso do folguista.");
-      for(const perm of permutacoes(n,5)){const porDia=[];perm.forEach((d,i)=>porDia[d]=P[i]);let ok=true;for(let d=0;d<4;d++){const a=porDia[d],b=porDia[d+1];if(a&&b&&!descansoOk(a.fim,b.inicio)){ok=false;break;}}if(ok){best=perm;break;}}}
-    if(best)best.forEach((d,i)=>folgaDia[i]=d);
-  } else if(n&&!F.length) avisos.push("Sem folguista cadastrado: as folgas de dia útil não têm quem cubra.");
+  const fdsW=fimDeSemana(W);
+  const domAnt=fimDeSemana(W-1).porSlot.filter(x=>x.s.dia===0).map(x=>x.pi).filter(pi=>pi<n);
+  const noFds=[...new Set(fdsW.porSlot.map(x=>x.pi))].filter(pi=>pi<n);
+  const fg=F[0];
+  const REF={i:(fg&&fg.inicio)||"06:00",f:(fg&&fg.fim)||"12:00"};
+  const hhm=h=>pad(Math.floor(h)%24)+":"+pad(Math.round((h%1)*60));
+  /* turno do folguista em cada dia útil: a faixa de quem folga ou o reforço;
+     o reforço começa mais tarde se for preciso para ele ter 11h de descanso */
+  const turnosFg=fd=>{const out=[];const durRef=hFim(REF.f)-hIni(REF.i)>0?hFim(REF.f)-hIni(REF.i):24+hFim(REF.f)-hIni(REF.i);
+    for(let d=0;d<5;d++){const i=P.findIndex((pp,k)=>k<n&&fd[k]===d);
+      if(i>=0){out.push({i:P[i].inicio,f:P[i].fim});continue;}
+      let ini=hIni(REF.i);if(d>0){const fimAnt=hFim(out[d-1].f);ini=Math.max(ini,fimAnt-13);}
+      out.push({i:hhm(ini),f:hhm(Math.min(ini+durRef,24)),ref:true});}
+    return out;};
+  if(n&&fg){
+    domAnt.forEach(pi=>folgaDia[pi]=0);
+    const precisa=noFds.filter(pi=>folgaDia[pi]<0);
+    /* turno do folguista em cada dia útil: a faixa de quem folga, ou o reforço */
+    const descansoFg=fd=>{const t=turnosFg(fd);for(let d=0;d<4;d++)if(!descansoOk(t[d].f,t[d+1].i))return false;return true;};
+    const DIAS=[2,3,4]; let best=null,bs=-1e9;
+    const rec=(k,usados,fd)=>{
+      if(k===precisa.length){if(!descansoFg(fd))return;let sc=0;precisa.forEach(pi=>{const alvo=DIAS[mod(pi+W,3)];sc-=Math.abs(fd[pi]-alvo);});if(sc>bs){bs=sc;best=fd.slice();}return;}
+      for(const d of DIAS)if(!usados.has(d)&&!domAnt.some(pi=>folgaDia[pi]===d)){usados.add(d);fd[precisa[k]]=d;rec(k+1,usados,fd);fd[precisa[k]]=-1;usados.delete(d);}
+    };
+    rec(0,new Set(),folgaDia.slice());
+    if(best)folgaDia=best;
+    else{avisos.push("Não deu para encaixar as folgas de quarta a sexta respeitando as 11h de descanso do folguista: confira os horários.");
+      precisa.forEach((pi,k)=>{if(k<3)folgaDia[pi]=DIAS[k];});}
+    precisa.forEach(pi=>{if(folgaDia[pi]<0)avisos.push(`${P[pi].nome}: sem folga de quarta a sexta nesta semana.`);});
+  } else if(n&&!fg) avisos.push("Sem folguista cadastrado: as folgas de dia útil não têm quem cubra.");
   /* 2) seg a sex */
   for(let d=0;d<5;d++){
+    let cobriu=false;
     P.forEach((p,i)=>{
       if(folgaDia[i]===d){
-        const fg=F[0]; if(fg) dias[d].push({p:fg.id,i:p.inicio,f:p.fim,t:"cobre",c:p.id});
+        if(fg&&!cobriu){dias[d].push({p:fg.id,i:p.inicio,f:p.fim,t:"cobre",c:p.id});cobriu=true;}
         else avisos.push(`${DSEML[(d+1)%7]}: faixa ${faixa(p.inicio,p.fim)} sem cobertura.`);
       } else dias[d].push({p:p.id,i:p.inicio,f:p.fim,t:"faixa"});
     });
+    /* dia sem folga para cobrir: o folguista faz o horário de reforço e fica de coringa */
+    if(fg&&!cobriu){const t=turnosFg(folgaDia)[d];dias[d].push({p:fg.id,i:t.i,f:t.f,t:"faixa",ref:true});}
     E.forEach(e=>{const h=horarioEst(e);if(h)dias[d].push({p:e.id,i:h.i,f:h.f,t:"estagio"});});
   }
   /* 3) fim de semana: rodízio entre os professores fixos (o folguista não entra) */
-  const fds=fimDeSemana(W); if(fds.aviso)avisos.push(fds.aviso);
+  const fds=fdsW; if(fds.aviso)avisos.push(fds.aviso);
   fds.porSlot.forEach(({s,pi})=>{const dIdx=s.dia===0?6:5;dias[dIdx].push({p:P[pi].id,i:s.i,f:s.f,t:"fds"});});
   const r={dias,avisos}; cacheSem.set(key,r); return r;
 }
@@ -476,15 +503,16 @@ function escolherSubstituto(x,d,ocupados){
   const cands=[...(fds?[]:folguistas()),...profs()].filter(c=>c.id!==x.p&&!ocupados.has(c.id)&&!ausenteEm(c.id,ds));
   let best=null,bs=-1e9;
   for(const c of cands){
-    if(trabalhaBase(c.id,d).length)continue;               /* já está trabalhando nesse dia */
+    const jaRef=trabalhaBase(c.id,d).some(z=>z.ref);
+    if(trabalhaBase(c.id,d).filter(z=>!z.ref).length)continue;   /* já está trabalhando nesse dia (o reforço pode largar para cobrir) */
     if(d.getDay()===0&&trabalhaBase(c.id,addDias(d,1)).length)continue;   /* domingo: não pode trabalhar na segunda */
     if(d.getDay()===1&&trabalhaBase(c.id,addDias(d,-1)).length)continue;  /* segunda: não pode ter trabalhado no domingo */
     const ontem=trabalhaBase(c.id,addDias(d,-1)),amanha=trabalhaBase(c.id,addDias(d,1));
     if(ontem.length&&!descansoOk(ontem.reduce((a,z)=>hFim(z.f)>hFim(a)?z.f:a,"00:01"),x.i))continue;
     if(amanha.length&&!descansoOk(x.f,amanha.reduce((a,z)=>hIni(z.i)<hIni(a)?z.i:a,"23:59")))continue;
-    const fol=folgasBaseSemana(c.id,d);
-    let sc=(fol-1)*10+(c.funcao==="folguista"?5:0);
-    if(fol-1<2)sc-=100;                                      /* ficaria com menos de 2 folgas */
+    const fol=folgasBaseSemana(c.id,d)-(jaRef?0:1);
+    let sc=fol*10+(c.funcao==="folguista"?5:0)+(jaRef?20:0);
+    if(fol<2)sc-=100;                                      /* ficaria com menos de 2 folgas */
     if(sc>bs){bs=sc;best=c;}
   }
   return best&&bs>-50?best:null;
@@ -492,7 +520,7 @@ function escolherSubstituto(x,d,ocupados){
 function escalaDia(d){
   const ds=ymd(d); if(cacheDia.has(ds))return cacheDia.get(ds);
   const base=baseDia(d).map(x=>({...x,orig:x.p}));
-  const out=[]; const ausentes=[]; const ocupados=new Set(base.map(x=>x.p));
+  const out=[]; const ausentes=[]; const ocupados=new Set(base.filter(x=>!x.ref).map(x=>x.p));
   base.forEach(x=>{
     const a=ausenteEm(x.p,ds);
     if(!a){out.push(x);return;}
@@ -506,6 +534,8 @@ function escalaDia(d){
     else out.push({...x,p:null,t:"descoberto",c:x.p,aus:a.tipo});
   });
   /* sem ninguém livre: os vizinhos de faixa esticam o turno (como na escala de 4h com cobertura) */
+  /* quem estava no reforço e foi cobrir alguém sai do reforço */
+  for(let k=out.length-1;k>=0;k--)if(out[k].ref&&out.some(z=>z!==out[k]&&z.p===out[k].p&&z.t==="subst"))out.splice(k,1);
   const estendidos=[];
   out.filter(x=>x.t==="descoberto").forEach(x=>{
     const ativos=out.filter(z=>z.p&&z!==x&&(z.t==="faixa"||z.t==="cobre"||z.t==="subst")&&byId("equipe",z.p)?.funcao!=="estagiario");
@@ -693,7 +723,7 @@ function viewEquipe(){
   const P=profs(),F=folguistas(),E=estagiarios(),slots=fdsSlots();
   const optsProf=sel=>P.map(p=>`<option value="${esc(p.id)}" ${p.id===sel?"selected":""}>${esc(p.nome)} (${esc(faixa(p.inicio,p.fim))})</option>`).join("");
   return `<div><div class="crumb">Escala 5x2 · Educação física</div><h1>Equipe e horários</h1>
-  <div class="muted">Cada professor tem uma faixa fixa de segunda a sexta. O folguista cobre a faixa de quem está de folga. Estagiários acompanham a faixa do seu professor, só de segunda a sexta.</div></div>
+  <div class="muted">Cada professor tem uma faixa fixa de segunda a sexta. As folgas caem entre quarta e domingo (quem trabalhou domingo folga na segunda). O folguista cobre a faixa de quem está de folga. Estagiários acompanham a faixa do seu professor, só de segunda a sexta.</div></div>
   <div class="panel"><h2>Professores <span class="pill">${P.length}</span></h2>
     <div class="scroll"><table class="list"><thead><tr><th>Nome</th><th>Entrada</th><th>Saída</th><th>Horas/dia</th><th></th></tr></thead><tbody>
     ${P.map(p=>`<tr><td><input aria-label="Nome" data-hora="${esc(p.id)}|nome" value="${esc(p.nome)}" style="font-weight:700;width:100%"></td><td><input type="time" data-hora="${esc(p.id)}|inicio" value="${esc(p.inicio)}"></td><td><input type="time" data-hora="${esc(p.id)}|fim" value="${esc(p.fim)}"></td><td>${fmtH(dur(p.inicio,p.fim))}</td><td>${delBtn("equipe",p.id)}</td></tr>`).join("")||`<tr><td colspan="5" class="muted">Nenhum professor ainda.</td></tr>`}
@@ -707,7 +737,8 @@ function viewEquipe(){
   </div>
   <div class="grid2">
   <div class="panel"><h2>Folguista</h2>
-    ${F.length?`<table class="list"><tbody>${F.map(p=>`<tr><td><input aria-label="Nome" data-hora="${esc(p.id)}|nome" value="${esc(p.nome)}" style="font-weight:700;width:100%"><div class="muted">Cobre a faixa de quem folga de seg a sex</div></td><td>${delBtn("equipe",p.id)}</td></tr>`).join("")}</tbody></table>`:`<div class="empty">Nenhum folguista.</div>`}
+    ${F.length?`<table class="list"><tbody>${F.map(p=>`<tr><td><input aria-label="Nome" data-hora="${esc(p.id)}|nome" value="${esc(p.nome)}" style="font-weight:700;width:100%"><div class="muted">Seg a sex · folga sábado e domingo. Segunda e terça faz o reforço (e cobre quem faltar); de quarta a sexta cobre as folgas.</div>
+      <div class="row" style="margin-top:6px"><label class="f">Reforço · entrada<input type="time" data-hora="${esc(p.id)}|inicio" value="${esc(p.inicio||"06:00")}"></label><label class="f">saída<input type="time" data-hora="${esc(p.id)}|fim" value="${esc(p.fim||"12:00")}"></label></div></td><td>${delBtn("equipe",p.id)}</td></tr>`).join("")}</tbody></table>`:`<div class="empty">Nenhum folguista.</div>`}
     <form id="fFolg" class="row"><label class="f" style="flex:1 1 180px">Nome<input id="fNome" required></label><button class="btn pri">Adicionar</button></form>
   </div>
   <div class="panel"><h2>Estagiários <span class="pill">${E.length}</span></h2>
