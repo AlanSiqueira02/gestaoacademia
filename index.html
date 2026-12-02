@@ -413,21 +413,19 @@ function gerarSemana(seg){
   const domAnt=fimDeSemana(W-1).porSlot.filter(x=>x.s.dia===0).map(x=>x.pi).filter(pi=>pi<n);
   const noFds=[...new Set(fdsW.porSlot.map(x=>x.pi))].filter(pi=>pi<n);
   const fg=F[0];
-  const REF={i:(fg&&fg.inicio)||"06:00",f:(fg&&fg.fim)||"12:00"};
+  const REF={i:(fg&&fg.inicio)||"06:00",f:(fg&&fg.fim)||"10:00"};
   const hhm=h=>pad(Math.floor(h)%24)+":"+pad(Math.round((h%1)*60));
-  /* turno do folguista em cada dia útil: a faixa de quem folga ou o reforço;
-     o reforço começa mais tarde se for preciso para ele ter 11h de descanso */
+  /* turno do folguista em cada dia útil: a faixa de quem folga ou o reforço (horário fixo) */
   const turnosFg=fd=>{const out=[];const durRef=hFim(REF.f)-hIni(REF.i)>0?hFim(REF.f)-hIni(REF.i):24+hFim(REF.f)-hIni(REF.i);
     for(let d=0;d<5;d++){const i=P.findIndex((pp,k)=>k<n&&fd[k]===d);
       if(i>=0){out.push({i:P[i].inicio,f:P[i].fim});continue;}
-      let ini=hIni(REF.i);if(d>0){const fimAnt=hFim(out[d-1].f);ini=Math.max(ini,fimAnt-13);}
-      out.push({i:hhm(ini),f:hhm(Math.min(ini+durRef,24)),ref:true});}
+      out.push({i:REF.i,f:REF.f,ref:true});}
     return out;};
   if(n&&fg){
     domAnt.forEach(pi=>folgaDia[pi]=0);
     const precisa=noFds.filter(pi=>folgaDia[pi]<0);
     /* turno do folguista em cada dia útil: a faixa de quem folga, ou o reforço */
-    const descansoFg=fd=>{const t=turnosFg(fd);for(let d=0;d<4;d++)if(!descansoOk(t[d].f,t[d+1].i))return false;return true;};
+    const descansoFg=fd=>{const t=turnosFg(fd);for(let d=1;d<4;d++)if(!descansoOk(t[d].f,t[d+1].i))return false;return true;};
     const DIAS=[2,3,4]; let best=null,bs=-1e9;
     const rec=(k,usados,fd)=>{
       if(k===precisa.length){if(!descansoFg(fd))return;let sc=0;precisa.forEach(pi=>{const alvo=DIAS[mod(pi+W,3)];sc-=Math.abs(fd[pi]-alvo);});if(sc>bs){bs=sc;best=fd.slice();}return;}
@@ -738,7 +736,7 @@ function viewEquipe(){
   <div class="grid2">
   <div class="panel"><h2>Folguista</h2>
     ${F.length?`<table class="list"><tbody>${F.map(p=>`<tr><td><input aria-label="Nome" data-hora="${esc(p.id)}|nome" value="${esc(p.nome)}" style="font-weight:700;width:100%"><div class="muted">Seg a sex · folga sábado e domingo. Segunda e terça faz o reforço (e cobre quem faltar); de quarta a sexta cobre as folgas.</div>
-      <div class="row" style="margin-top:6px"><label class="f">Reforço · entrada<input type="time" data-hora="${esc(p.id)}|inicio" value="${esc(p.inicio||"06:00")}"></label><label class="f">saída<input type="time" data-hora="${esc(p.id)}|fim" value="${esc(p.fim||"12:00")}"></label></div></td><td>${delBtn("equipe",p.id)}</td></tr>`).join("")}</tbody></table>`:`<div class="empty">Nenhum folguista.</div>`}
+      <div class="row" style="margin-top:6px"><label class="f">Reforço · entrada<input type="time" data-hora="${esc(p.id)}|inicio" value="${esc(p.inicio||"06:00")}"></label><label class="f">saída<input type="time" data-hora="${esc(p.id)}|fim" value="${esc(p.fim||"10:00")}"></label></div></td><td>${delBtn("equipe",p.id)}</td></tr>`).join("")}</tbody></table>`:`<div class="empty">Nenhum folguista.</div>`}
     <form id="fFolg" class="row"><label class="f" style="flex:1 1 180px">Nome<input id="fNome" required></label><button class="btn pri">Adicionar</button></form>
   </div>
   <div class="panel"><h2>Estagiários <span class="pill">${E.length}</span></h2>
