@@ -8,10 +8,12 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="apple-mobile-web-app-title" content="Gestão de Academia">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"></script>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icone-192.png">
 <link rel="apple-touch-icon" href="icone-180.png">
 <style>
+body.deslogado nav.side{display:none}body.deslogado .shell{grid-template-columns:1fr}
 :root{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
 body{margin:0;font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
 img{max-width:100%}
@@ -202,10 +204,8 @@ table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
     <button data-v="ausencias">Atestados e faltas</button>
     <button data-v="equipe">Equipe e horários</button>
     <div class="backup">
-      <div class="lbl">Backup</div>
-      <button data-bk="exp">Exportar dados</button>
-      <button data-bk="imp">Importar dados</button>
-      <input type="file" id="bkFile" accept="application/json,.json" hidden>
+      <div class="lbl">Conta</div>
+      <button data-bk="sair">Sair</button>
     </div>
   </nav>
   <main id="main"></main>
@@ -218,8 +218,11 @@ table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
 const COLS=["equipe","config","escalasFaixa","ausencias","ajustes"];
 const S={}; COLS.forEach(c=>S[c]=[]);
 const LS_KEY="gestao-unidade-v1";
-try{const sv=JSON.parse(localStorage.getItem(LS_KEY)||"null");if(sv)COLS.forEach(c=>{if(Array.isArray(sv[c]))S[c]=sv[c];});}catch(e){}
-function persist(){try{localStorage.setItem(LS_KEY,JSON.stringify(S));}catch(e){toast("Não foi possível salvar neste aparelho.");}}
+let LEGADO=null; try{LEGADO=JSON.parse(localStorage.getItem(LS_KEY)||"null");}catch(e){}
+const SB_URL="https://rlbskrgsqgfdusvrdiox.supabase.co", SB_KEY="sb_publishable_DOEMv1ljEd5EarWXSvSUiw_S0P3gLVn";
+const sb=window.supabase.createClient(SB_URL,SB_KEY);
+let uid=null; const CACHE="ga-cache-v1", FILA="ga-fila-v1";
+function persist(){}
 window.__app={S,COLS,persist,render:()=>{try{changed();}catch(_){render();}}};
 let db=null, memory=false;
 let view="escala";
@@ -253,23 +256,45 @@ const addDias=(d,n)=>{const x=new Date(d);x.setDate(x.getDate()+n);return x;};
 const semanaGlobal=seg=>Math.round((Date.UTC(seg.getFullYear(),seg.getMonth(),seg.getDate())-Date.UTC(2024,0,1))/(7*864e5));
 const mod=(a,n)=>((a%n)+n)%n;
 
-/* ---------- store ---------- */
-async function add(col,data){
-  data={...data,criadoEm:new Date().toISOString()};
-  if(memory){S[col].push({id:Math.random().toString(36).slice(2),...data});changed();return;}
-  try{await db.collection(col).add(data);}catch(e){toast("Não foi possível salvar: "+(e.message||e.code));}
+/* ---------- dados na nuvem (Supabase), com cópia no aparelho ---------- */
+function novoId(){return (crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2));}
+function limpo(o){const c={...o};delete c.id;return c;}
+function salvarCache(){try{localStorage.setItem(CACHE,JSON.stringify({uid,S}));}catch(e){}}
+let fila=[];try{fila=JSON.parse(localStorage.getItem(FILA)||"[]");}catch(e){}
+function salvarFila(){try{localStorage.setItem(FILA,JSON.stringify(fila));}catch(e){}}
+async function enviar(op){
+  if(op.t==="up"){const {error}=await sb.from("registros").upsert({owner:uid,colecao:op.c,id:op.id,dados:op.d,atualizado:new Date().toISOString()});if(error)throw error;}
+  else{const {error}=await sb.from("registros").delete().match({owner:uid,colecao:op.c,id:op.id});if(error)throw error;}
 }
-async function setDoc(col,id,data){
-  if(memory){const i=S[col].findIndex(x=>x.id===id);const r={id,...data};if(i>=0)S[col][i]=r;else S[col].push(r);changed();return;}
-  try{await db.doc(col+"/"+id).set(data);}catch(e){toast("Não foi possível salvar: "+(e.message||e.code));}
+let esvaziando=false;
+async function esvaziar(){
+  if(esvaziando||!uid)return; esvaziando=true;
+  try{while(fila.length){await enviar(fila[0]);fila.shift();salvarFila();} setStatus("Salvo na nuvem");}
+  catch(e){setStatus("Sem internet · "+fila.length+" alteração(ões) aguardando");}
+  esvaziando=false;
 }
-async function upd(col,id,data){
-  if(memory){Object.assign(byId(col,id),data);changed();return;}
-  try{await db.doc(col+"/"+id).update(data);}catch(e){toast("Não foi possível salvar: "+(e.message||e.code));}
+function gravar(op){fila=fila.filter(x=>!(x.c===op.c&&x.id===op.id));fila.push(op);salvarFila();salvarCache();esvaziar();}
+async function add(col,data){data={...data,criadoEm:new Date().toISOString()};const id=novoId();S[col].push({id,...data});changed();gravar({t:"up",c:col,id,d:data});return id;}
+async function setDoc(col,id,data){const i=S[col].findIndex(x=>x.id===id);const r={id,...data};if(i>=0)S[col][i]=r;else S[col].push(r);changed();gravar({t:"up",c:col,id,d:limpo(r)});}
+async function upd(col,id,data){const o=byId(col,id);if(!o)return;Object.assign(o,data);changed();gravar({t:"up",c:col,id,d:limpo(o)});}
+async function del(col,id){S[col]=S[col].filter(x=>x.id!==id);changed();gravar({t:"del",c:col,id});}
+async function carregar(){
+  const rows=[];let de=0;
+  for(;;){const {data,error}=await sb.from("registros").select("colecao,id,dados").in("colecao",COLS).range(de,de+999);if(error)throw error;rows.push(...data);if(data.length<1000)break;de+=1000;}
+  COLS.forEach(c=>S[c]=[]);
+  rows.forEach(r=>{if(S[r.colecao])S[r.colecao].push({id:r.id,...r.dados});});
+  fila.forEach(op=>{const arr=S[op.c];if(!arr)return;const i=arr.findIndex(x=>x.id===op.id);
+    if(op.t==="del"){if(i>=0)arr.splice(i,1);}else{const r={id:op.id,...op.d};if(i>=0)arr[i]=r;else arr.push(r);}});
+  salvarCache();
 }
-async function del(col,id){
-  if(memory){S[col]=S[col].filter(x=>x.id!==id);changed();return;}
-  try{await db.doc(col+"/"+id).delete();}catch(e){toast("Não foi possível excluir: "+(e.message||e.code));}
+/* primeira vez na nuvem: manda o que já estava no aparelho; e corrige nomes antigos */
+function migrar(){
+  if(!S.equipe.length&&LEGADO&&Array.isArray(LEGADO.equipe)&&LEGADO.equipe.length){
+    COLS.forEach(c=>(LEGADO[c]||[]).forEach(x=>{if(x&&x.id){const i=S[c].findIndex(y=>y.id===x.id);if(i<0)S[c].push(x);gravar({t:"up",c,id:x.id,d:limpo(x)});}}));
+    try{localStorage.setItem(LS_KEY+"-enviado",localStorage.getItem(LS_KEY)||"");localStorage.removeItem(LS_KEY);}catch(e){}
+    LEGADO=null; toast("Os dados deste aparelho foram para a nuvem. Agora tudo atualiza sozinho em qualquer aparelho.");
+  }
+  S.equipe.forEach(x=>{if(x&&x.funcao==="professor"&&/^bernardo$/i.test(String(x.nome||"").trim()))upd("equipe",x.id,{nome:"Beatriz"});});
 }
 
 /* ---------- equipe ---------- */
@@ -786,7 +811,6 @@ function gerarPdfEditavel(){
 /* ---------- render ---------- */
 const VIEWS={escala:viewEscala,ausencias:viewAusencias,equipe:viewEquipe};
 function render(){
-  if(memory)persist();
   if(!VIEWS[view]) view="escala";
   document.querySelectorAll(".side button").forEach(b=>b.setAttribute("aria-current",b.dataset.v===view?"page":"false"));
   const ae=document.activeElement, focusKey=ae&&(ae.id||ae.dataset.hora||ae.dataset.par);
@@ -879,36 +903,38 @@ main.addEventListener("click",async e=>{
 });
 
 /* ---------- boot ---------- */
-memory=true;
-setStatus("Salvo neste aparelho");
-render();
+function mostrarLogin(msg){
+  document.body.classList.add("deslogado"); setStatus("");
+  $("#main").innerHTML=`<form class="panel" id="fLogin" style="max-width:380px;margin:40px auto;width:100%"><h1>Entrar</h1><span class="muted">Use o e-mail e a senha de acesso da academia.</span>
+    ${msg?`<div class="note">${esc(msg)}</div>`:""}
+    <label class="f">E-mail<input id="lEmail" type="email" required autocomplete="username"></label>
+    <label class="f">Senha<input id="lSenha" type="password" required autocomplete="current-password"></label>
+    <button class="btn pri">Entrar</button></form>`;
+  $("#fLogin").addEventListener("submit",async ev=>{ev.preventDefault();ev.stopPropagation();const bt=ev.target.querySelector("button");bt.disabled=true;bt.textContent="Entrando…";
+    const {error}=await sb.auth.signInWithPassword({email:$("#lEmail").value.trim(),password:$("#lSenha").value});
+    if(error){mostrarLogin("E-mail ou senha incorretos.");return;} iniciar();});
+}
+async function iniciar(){
+  const {data}=await sb.auth.getSession(); const ses=data&&data.session;
+  if(!ses){mostrarLogin();return;}
+  uid=ses.user.id; ui.email=ses.user.email;
+  try{const c=JSON.parse(localStorage.getItem(CACHE)||"null");if(c&&c.uid===uid)COLS.forEach(k=>S[k]=c.S[k]||[]);}catch(e){}
+  document.body.classList.remove("deslogado"); changed(); setStatus("Atualizando…");
+  try{await esvaziar();await carregar();migrar();setStatus(fila.length?"Sem internet · alterações aguardando":"Salvo na nuvem");changed();}
+  catch(e){setStatus("Sem internet · usando os dados do aparelho");}
+}
+function digitando(){const a=document.activeElement;return a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);}
+async function atualizar(){if(!uid||digitando())return;try{await esvaziar();await carregar();changed();}catch(e){}}
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")atualizar();});
+window.addEventListener("online",()=>{esvaziar();});
+setInterval(()=>{if(document.visibilityState==="visible")atualizar();},60000);
+iniciar();
 })();
 </script>
 <script>
-(function(){
-  var nav=document.querySelector("nav.side"), inp=document.getElementById("bkFile");
-  function aviso(m){var t=document.getElementById("toast");t.textContent=m;t.hidden=false;clearTimeout(aviso._t);aviso._t=setTimeout(function(){t.hidden=true;},3000);}
-  function toDataURL(blob){return new Promise(function(r){var f=new FileReader();f.onload=function(){r(f.result);};f.readAsDataURL(blob);});}
-  nav.addEventListener("click",async function(e){
-    var b=e.target.closest("button[data-bk]");if(!b)return;
-    if(b.dataset.bk==="imp"){inp.click();return;}
-    var app=window.__app,dados={};app.COLS.forEach(function(c){dados[c]=app.S[c];});
-    var arquivos=[];try{var all=await window.__arquivos.all();for(var i=0;i<all.length;i++)arquivos.push({id:all[i].id,nome:all[i].nome,data:await toDataURL(all[i].blob)});}catch(_){}
-    var hoje=new Date().toISOString().slice(0,10);
-    try{await window.__salvarArquivo("backup-unidade-"+hoje+".json",JSON.stringify({app:"unidade",versao:1,exportadoEm:new Date().toISOString(),dados:dados,arquivos:arquivos}));aviso("Backup gerado. Guarde o arquivo em local seguro.");}catch(_){aviso("Backup cancelado.");}
-  });
-  inp.addEventListener("change",async function(){
-    var f=inp.files&&inp.files[0];inp.value="";if(!f)return;
-    try{
-      var j=JSON.parse(await f.text());
-      if(j.app!=="unidade"){aviso("Este backup é de outro app.");return;}
-      var app=window.__app;app.COLS.forEach(function(c){app.S[c]=Array.isArray(j.dados&&j.dados[c])?j.dados[c]:[];});
-      if(Array.isArray(j.arquivos))for(var i=0;i<j.arquivos.length;i++){var a=j.arquivos[i];var bl=await (await fetch(a.data)).blob();await window.__arquivos.put(a.id,bl,a.nome);}
-      app.persist();app.render();aviso("Dados importados.");
-    }catch(_){aviso("Arquivo de backup inválido.");}
-  });
-  if("serviceWorker" in navigator&&location.protocol.indexOf("http")===0)navigator.serviceWorker.register("sw.js").catch(function(){});
-})();
+document.querySelector("nav.side").addEventListener("click",async function(e){var b=e.target.closest("button[data-bk]");if(!b)return;
+  var c=window.supabase.createClient("https://rlbskrgsqgfdusvrdiox.supabase.co","sb_publishable_DOEMv1ljEd5EarWXSvSUiw_S0P3gLVn");await c.auth.signOut();try{localStorage.removeItem("ga-cache-v1");}catch(_){}location.reload();});
+if("serviceWorker" in navigator&&location.protocol.indexOf("http")===0)navigator.serviceWorker.register("sw.js").catch(function(){});
 </script>
 </body>
 </html>

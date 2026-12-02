@@ -1,6 +1,6 @@
 /* Gestão — funciona sem internet e se atualiza sozinho.
    Ao mandar uma versão nova, troque o número abaixo (-v1 → -v2). */
-const CACHE = "unidade-v3";
+const CACHE = "unidade-v5";
 const ARQUIVOS = [
   "./", "./index.html", "./manifest.webmanifest",
   "./icone-180.png", "./icone-192.png", "./icone-512.png"
@@ -14,6 +14,7 @@ self.addEventListener("activate", e => {
 self.addEventListener("fetch", e => {
   const req = e.request;
   if (req.method !== "GET") return;
+  if (new URL(req.url).hostname.endsWith("supabase.co")) return;   /* dados da nuvem: sempre da internet, nunca da cópia */
   /* páginas: tenta a internet primeiro (pega a versão nova), sem internet usa a guardada */
   if (req.mode === "navigate" || req.destination === "document") {
     e.respondWith(fetch(req).then(r => { const c = r.clone(); caches.open(CACHE).then(k => k.put(req, c)); return r; })

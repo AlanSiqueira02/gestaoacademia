@@ -1,8 +1,7 @@
 # Gestão de Academia
 
-Escala 5x2 dos professores por faixa de horário, com folguista e estagiários. Inclui atestados, faltas e ajustes por dia, e confere a lei (EC 141/2026): 2 folgas por semana, limite semanal de horas e 11h de descanso. A escala sai em PDF, PNG ou texto para o WhatsApp.
+Escala 5x2 dos professores por faixa de horário, com folguista e estagiários. Atestados, faltas e ajustes por dia (inclusive fim de semana), conferência da lei (EC 141/2026) e exportação em Excel, PDF editável, PDF, PNG e texto para o WhatsApp.
 
-Os dados ficam salvos **no aparelho** de quem usa. Nada vai para o GitHub. Use **Backup › Exportar dados** de vez em quando.
+Os dados ficam na nuvem (Supabase): entre com e-mail e senha e tudo fica igual em qualquer aparelho.
 
-**Publicar:** em Settings › Pages, escolha Deploy from a branch, depois main e / (root).
-**Atualizar:** envie os arquivos novos e troque a versão no `sw.js` (`unidade-v1` → `unidade-v2`).
+**Atualizar:** envie os arquivos novos por Add file › Upload files e troque a versão no `sw.js` (ex.: `unidade-v5` → `unidade-v6`). Os aparelhos atualizam sozinhos ao abrir o app com internet.
