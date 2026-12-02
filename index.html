@@ -52,6 +52,7 @@ img{max-width:100%}
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;700;800&family=Inter:wght@400;500;600&display=swap">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <style>
 /* Layout: app shell — top bar, side nav of modules, working panel; dense grids for schedules */
 :root{
@@ -290,6 +291,25 @@ const cacheSem=new Map();
 function changed(){cacheSem.clear();cacheDia.clear();render();}
 function descansoOk(fimAnt,iniProx){return (24-hFim(fimAnt))+hIni(iniProx)>=11;}
 function permutacoes(n,k){const out=[];const rec=(cur,used)=>{if(cur.length===n){out.push(cur.slice());return;}for(let d=0;d<k;d++)if(!used[d]){used[d]=1;cur.push(d);rec(cur,used);cur.pop();used[d]=0;}};rec([],[]);return out;}
+/* Quem pega cada turno de fim de semana na semana W (só professores fixos; o folguista não entra).
+   Não depende das folgas de dia útil, para a regra "domingo trabalhado = segunda de folga" poder valer na semana seguinte. */
+function fimDeSemana(W){
+  const P=profs(), slots=fdsSlots(); const k=Math.min(slots.length,P.length);
+  if(!k)return {porSlot:[],aviso:""};
+  const cand=[...Array(k)].map((_,j)=>mod(k*W+j,P.length));
+  let melhor=null,ms=-1;
+  for(const perm of permutacoes(k,k)){
+    let ok=true,sc=0;
+    perm.forEach((ci,si)=>{const s=slots[si],p=P[cand[ci]];
+      /* sábado: a pessoa pode ter trabalhado na sexta; precisa de 11h de descanso */
+      if(s.dia!==0&&!descansoOk(p.fim,s.i))ok=false;
+      if(ci===si)sc++;});
+    if(ok&&sc>ms){ms=sc;melhor=perm;}
+  }
+  const aviso=melhor?"":"Fim de semana sem combinação com 11h de descanso: confira os horários do sábado.";
+  if(!melhor)melhor=[...Array(k)].map((_,i)=>i);
+  return {porSlot:slots.slice(0,k).map((s,si)=>({s,pi:cand[melhor[si]]})),aviso};
+}
 function gerarSemana(seg){
   const key=ymd(seg); if(cacheSem.has(key))return cacheSem.get(key);
   const W=semanaGlobal(seg), P=profs(), F=folguistas(), E=estagiarios(), slots=fdsSlots();
@@ -297,9 +317,12 @@ function gerarSemana(seg){
   const n=Math.min(P.length,5);
   /* 1) dia útil de folga de cada professor (0=seg..4=sex) */
   let folgaDia=new Array(P.length).fill(-1);
+  /* quem trabalhou no domingo da semana anterior folga nesta segunda */
+  const domAnt=fimDeSemana(W-1).porSlot.filter(x=>x.s.dia===0).map(x=>x.pi);
   if(n&&F.length){
     let best=null,bs=-1;
     for(const perm of permutacoes(n,5)){
+      if(domAnt.some(pi=>pi<n&&perm[pi]!==0))continue;
       /* o folguista cobre as faixas em sequência: precisa de 11h de descanso entre dias seguidos */
       const porDia=[];perm.forEach((d,i)=>porDia[d]=P[i]);
       let ok=true;for(let d=0;d<4;d++){const a=porDia[d],b=porDia[d+1];if(a&&b&&!descansoOk(a.fim,b.inicio)){ok=false;break;}}
@@ -307,6 +330,8 @@ function gerarSemana(seg){
       let sc=0;perm.forEach((d,i)=>{if(d===mod(i+W,5))sc+=10;else sc+=5-Math.min(mod(d-(i+W),5),mod((i+W)-d,5));});
       if(sc>bs){bs=sc;best=perm;}
     }
+    if(!best){avisos.push("Não deu para dar folga na segunda a quem trabalhou no domingo sem quebrar as 11h de descanso do folguista.");
+      for(const perm of permutacoes(n,5)){const porDia=[];perm.forEach((d,i)=>porDia[d]=P[i]);let ok=true;for(let d=0;d<4;d++){const a=porDia[d],b=porDia[d+1];if(a&&b&&!descansoOk(a.fim,b.inicio)){ok=false;break;}}if(ok){best=perm;break;}}}
     if(best)best.forEach((d,i)=>folgaDia[i]=d);
   } else if(n&&!F.length) avisos.push("Sem folguista cadastrado: as folgas de dia útil não têm quem cubra.");
   /* 2) seg a sex */
@@ -319,30 +344,9 @@ function gerarSemana(seg){
     });
     E.forEach(e=>{const h=horarioEst(e);if(h)dias[d].push({p:e.id,i:h.i,f:h.f,t:"estagio"});});
   }
-  /* 3) fim de semana: rodízio contínuo entre os professores fixos */
-  if(P.length&&slots.length){
-    const k=Math.min(slots.length,P.length);
-    const cand=[...Array(k)].map((_,j)=>mod(k*W+j,P.length));
-    let melhor=null,ms=-1;
-    for(const perm of permutacoes(k,k)){
-      let ok=true,sc=0;
-      perm.forEach((ci,si)=>{
-        const s=slots[si], pi=cand[ci], p=P[pi];
-        const dIdx=s.dia===0?6:5;               /* índice na semana: sáb=5, dom=6 */
-        const ant=dIdx-1;                         /* dia anterior */
-        const trabAnt=ant<=4?folgaDia[pi]!==ant:false;
-        if(trabAnt&&!descansoOk(p.fim,s.i))ok=false;
-        if(ci===si)sc++;
-      });
-      if(ok&&sc>ms){ms=sc;melhor=perm;}
-    }
-    if(!melhor){avisos.push("Não deu para encaixar o fim de semana respeitando 11h de descanso; o folguista foi usado.");}
-    slots.forEach((s,si)=>{
-      const dIdx=s.dia===0?6:5;
-      if(melhor&&si<k){const p=P[cand[melhor[si]]];dias[dIdx].push({p:p.id,i:s.i,f:s.f,t:"fds"});}
-      else if(F[0]) dias[dIdx].push({p:F[0].id,i:s.i,f:s.f,t:"fds"});
-    });
-  }
+  /* 3) fim de semana: rodízio entre os professores fixos (o folguista não entra) */
+  const fds=fimDeSemana(W); if(fds.aviso)avisos.push(fds.aviso);
+  fds.porSlot.forEach(({s,pi})=>{const dIdx=s.dia===0?6:5;dias[dIdx].push({p:P[pi].id,i:s.i,f:s.f,t:"fds"});});
   const r={dias,avisos}; cacheSem.set(key,r); return r;
 }
 /* escala base de um dia: a salva (congelada) tem prioridade sobre a automática */
@@ -366,10 +370,13 @@ function trabalhaBase(pid,d){return baseDia(d).filter(x=>x.p===pid);}
 function folgasBaseSemana(pid,d){const seg=mondayOf(d);let f=0;for(let j=0;j<7;j++)if(!trabalhaBase(pid,addDias(seg,j)).length)f++;return f;}
 function escolherSubstituto(x,d,ocupados){
   const ds=ymd(d);
-  const cands=[...folguistas(),...profs()].filter(c=>c.id!==x.p&&!ocupados.has(c.id)&&!ausenteEm(c.id,ds));
+  const fds=d.getDay()===0||d.getDay()===6;
+  const cands=[...(fds?[]:folguistas()),...profs()].filter(c=>c.id!==x.p&&!ocupados.has(c.id)&&!ausenteEm(c.id,ds));
   let best=null,bs=-1e9;
   for(const c of cands){
     if(trabalhaBase(c.id,d).length)continue;               /* já está trabalhando nesse dia */
+    if(d.getDay()===0&&trabalhaBase(c.id,addDias(d,1)).length)continue;   /* domingo: não pode trabalhar na segunda */
+    if(d.getDay()===1&&trabalhaBase(c.id,addDias(d,-1)).length)continue;  /* segunda: não pode ter trabalhado no domingo */
     const ontem=trabalhaBase(c.id,addDias(d,-1)),amanha=trabalhaBase(c.id,addDias(d,1));
     if(ontem.length&&!descansoOk(ontem.reduce((a,z)=>hFim(z.f)>hFim(a)?z.f:a,"00:01"),x.i))continue;
     if(amanha.length&&!descansoOk(x.f,amanha.reduce((a,z)=>hIni(z.i)<hIni(a)?z.i:a,"23:59")))continue;
@@ -420,13 +427,18 @@ function escalaDia(d){
       x.p=undefined;
     }
   });
-  S.ajustes.filter(a=>a.data===ds).forEach(aj=>{
+  /* horários colocados à mão (ex.: um professor a mais no domingo) */
+  S.ajustes.filter(a=>a.data===ds&&a.novo&&a.para&&!ausenteEm(a.para,ds)).forEach(aj=>{
+    out.push({p:aj.para,i:aj.i,f:aj.f,t:(d.getDay()===0||d.getDay()===6)?"fds":"faixa",orig:"novo:"+aj.id,troca:true,extra:aj.id});
+  });
+  S.ajustes.filter(a=>a.data===ds&&!a.novo).forEach(aj=>{
     const e=out.find(x=>x.orig===aj.de);
     if(!e)return;
     if(aj.para==="__folga"){e.p=null;e.t="descoberto";e.c=aj.de;e.troca=true;}
     else {if(aj.para){e.c=e.c||aj.de;e.p=aj.para;}if(aj.i)e.i=aj.i;if(aj.f)e.f=aj.f;e.troca=true;if(e.t==="descoberto")e.t="subst";}
   });
-  const r=out.filter(x=>x.p!==undefined);
+  const extras=out.filter(z=>z.extra);
+  const r=out.filter(x=>x.p!==undefined&&!(x.t==="descoberto"&&extras.some(z=>z.i===x.i&&z.f===x.f)));
   r.ausentes=ausentes; r.estendidos=estendidos;
   cacheDia.set(ds,r); return r;
 }
@@ -446,6 +458,7 @@ function conferir(p,seg){
     const hoje=dias[j]; const ontem=j===0?escalaDia(addDias(seg,-1)).filter(x=>x.p===p.id):dias[j-1];
     if(hoje.length&&ontem.length){const fimO=ontem.reduce((a,x)=>Math.max(a,hFim(x.f)),0),iniH=hoje.reduce((a,x)=>Math.min(a,hIni(x.i)),24);
       if((24-fimO)+iniH<11&&(24-fimO)+iniH>=0)prob.push(`${DSEM[addDias(seg,j).getDay()]}: só ${fmtH((24-fimO)+iniH)} de descanso`);}
+    if(j===0&&hoje.length&&ontem.length&&p.funcao!=="estagiario")prob.push("trabalhou domingo e segunda");
     const hd=hoje.reduce((s,x)=>s+dur(x.i,x.f),0);
     if(p.funcao==="estagiario"&&hd>6)prob.push(`${DSEM[addDias(seg,j).getDay()]}: ${fmtH(hd)} (estágio máx. 6h)`);
   }
@@ -483,14 +496,23 @@ function editorDia(){
       <label class="f">Saída<input type="time" id="ajF" value="${esc(slot.f)}"></label>
       <button class="btn pri">Aplicar só neste dia</button>
       ${ajusteAtual?`<button type="button" class="btn" data-desfaz="${esc(ajusteAtual.id)}">Desfazer ajuste</button>`:""}
+      ${slot.extra?`<button type="button" class="btn danger" data-desfaz="${esc(slot.extra)}">Tirar este horário</button>`:`<button type="button" class="btn" data-tirardia="1">Deixar de folga neste dia</button>`}
     </form>`;
   } else if(p.funcao==="estagiario"){corpo=`<span class="muted">Estagiário acompanha a faixa do professor. Use "Registrar ausência" se ele faltar.</span>`;}
-  else {corpo=`<span class="muted">${esc(p.nome)} não tem horário neste dia. Para colocar alguém num horário, clique na célula de quem está escalado e troque.</span>`;}
+  else {
+    const fdsDia=fdsSlots().filter(s=>(s.dia===0)===(d.getDay()===0)&&(d.getDay()===0||d.getDay()===6));
+    const ini=fdsDia[0]?fdsDia[0].i:(p.inicio||"08:00"), fim=fdsDia[0]?fdsDia[0].f:(p.fim||"12:00");
+    corpo=`<form id="fExtra" class="row"><span class="muted" style="flex:1 1 100%">${esc(p.nome)} está de folga neste dia. Para colocar para trabalhar, escolha o horário:</span>
+      <label class="f">Entrada<input type="time" id="exI" value="${esc(ini)}"></label><label class="f">Saída<input type="time" id="exF" value="${esc(fim)}"></label>
+      <button class="btn pri">Escalar neste dia</button></form>`;}
   return `<div class="editor"><div class="row" style="justify-content:space-between;align-items:center">
     <h3>${esc(p.nome)} · ${DSEML[d.getDay()]} ${br(d)}</h3><button class="btn sm" id="fecharEd">Fechar</button></div>
     ${aus?`<div class="note">${esc(TIPOS[aus.tipo]||"Ausência")} de ${esc(aus.inicio.split("-").reverse().join("/"))} a ${esc(aus.fim.split("-").reverse().join("/"))}. Para mudar, use a aba Atestados e faltas.</div>`:""}
     ${corpo}
-    ${!aus?`<div class="row"><span class="muted mini">Faltou ou pegou atestado?</span><button class="btn sm" data-ausdia="falta">Registrar falta hoje</button><button class="btn sm" data-ausdia="atestado">Registrar atestado</button></div>`:""}
+    ${!aus&&p.funcao!=="estagiario"&&minha?`<div class="row" style="align-items:flex-end;border-top:1px solid var(--line);padding-top:10px"><b style="flex:1 1 100%">${esc(p.nome)} não vai vir?</b>
+      <label class="f" style="flex:1 1 220px">Quem cobre<select id="ausSub"><option value="">Automático (o app escolhe)</option>${todosOrd().filter(x=>x.funcao!=="estagiario"&&x.id!==p.id).map(x=>`<option value="${esc(x.id)}">${esc(x.nome)}${x.funcao==="folguista"?" (folguista)":""}${trabalhaBase(x.id,d).length?" · já trabalha nesse dia":""}</option>`).join("")}</select></label>
+      <button class="btn sm pri" data-ausdia="falta">Registrar falta</button><button class="btn sm" data-ausdia="atestado">Registrar atestado</button></div>`
+    :!aus?`<div class="row"><span class="muted mini">Faltou ou pegou atestado?</span><button class="btn sm" data-ausdia="falta">Registrar falta hoje</button><button class="btn sm" data-ausdia="atestado">Registrar atestado</button></div>`:""}
   </div>`;
 }
 function viewEscala(){
@@ -504,10 +526,10 @@ function viewEscala(){
     <label class="f">Mês<input type="month" id="mes" value="${esc(ui.mes)}"></label>
     <button class="btn" data-mes="1" aria-label="Próximo mês">→</button>
     ${sv?(ui.pendingDel==="refazer"?`<button class="btn danger" id="refazerOk">Confirmar: voltar para a automática</button>`:`<button class="btn" id="refazer">Refazer com a equipe atual</button>`):`<button class="btn pri" id="salvarEsc">Salvar escala do mês</button>`}
-    <button class="btn" id="zap">Copiar para WhatsApp</button><button class="btn" id="pdf">Baixar PDF</button><button class="btn" id="png">Baixar PNG</button>
+    <button class="btn" id="zap">Copiar para WhatsApp</button><button class="btn" id="xlsx">Excel (editável)</button><button class="btn" id="pdfed">PDF editável</button><button class="btn" id="pdf">PDF imagem</button><button class="btn" id="png">PNG</button>
   </div>
   ${ui.zapTxt?`<label class="f">Copie o texto abaixo e cole no WhatsApp<textarea id="zapTxt" rows="8" readonly>${esc(ui.zapTxt)}</textarea></label>`:""}
-  <div class="legend"><span><i class="sw"></i>Faixa normal</span><span><i class="sw cobre"></i>Folguista cobrindo</span><span><i class="sw fds"></i>Fim de semana</span><span><i class="sw folga"></i>Folga</span><span><i class="sw aus"></i>Atestado / falta</span><span>Clique em qualquer dia para ajustar.</span></div></div>`;
+  <div class="legend"><span><i class="sw"></i>Faixa normal</span><span><i class="sw cobre"></i>Folguista cobrindo</span><span><i class="sw fds"></i>Fim de semana</span><span><i class="sw folga"></i>Folga</span><span><i class="sw aus"></i>Atestado / falta</span><span>Clique em qualquer dia para ajustar (inclusive sábado e domingo). O ajuste vale só naquele dia; o resto continua automático.</span></div></div>`;
   if(!profs().length)return h+`<div class="empty">Cadastre os professores e os horários em <b>Equipe e horários</b>.</div>`;
   /* resumo do mês */
   const sems=semanasDoMes(ui.mes);
@@ -525,7 +547,7 @@ function viewEscala(){
       return `<tr><td><b>${esc(l.p.nome)}</b></td><td>${funcaoLabel[l.p.funcao]}</td><td>${esc(hr)}</td><td class="h">${fmtH(l.hm)}</td><td>${l.dom}</td><td>${l.probs.length?l.probs.map(x=>`<span class="pill bad">${esc(x)}</span>`).join(" "):`<span class="pill ok">OK</span>`}</td></tr>`;}).join("")}
     </tbody></table></div>
     ${(()=>{const [yy,mm]=[y,m];const at=S.ausencias.filter(a=>a.inicio<=ymd(new Date(yy,mm,0))&&a.fim>=ymd(new Date(yy,mm-1,1)));return at.length?`<div class="note">Neste mês: ${at.map(a=>`${esc(byId("equipe",a.pessoaId)?.nome||"?")} — ${esc(TIPOS[a.tipo]||"Ausência")} de ${esc(a.inicio.slice(8)+"/"+a.inicio.slice(5,7))} a ${esc(a.fim.slice(8)+"/"+a.fim.slice(5,7))}`).join(" · ")}</div>`:"";})()}
-    <span class="muted mini">Turnos acima de 4h precisam de pausa de 15 minutos (CLT, art. 71). Limite semanal: 44h até 15/12/2026, 42h a partir de 16/12/2026 e 40h a partir de 16/12/2027. Estagiário: até 6h por dia e 30h por semana.</span></div>`;
+    <span class="muted mini">Quem trabalha no domingo folga na segunda seguinte. O folguista não entra no fim de semana. Turnos acima de 4h precisam de pausa de 15 minutos (CLT, art. 71). Limite semanal: 44h até 15/12/2026, 42h a partir de 16/12/2026 e 40h a partir de 16/12/2027. Estagiário: até 6h por dia e 30h por semana.</span></div>`;
   /* semanas */
   sems.forEach((seg,wi)=>{
     const ds=[...Array(7)].map((_,j)=>addDias(seg,j));
@@ -552,7 +574,7 @@ function viewEquipe(){
   <div class="muted">Cada professor tem uma faixa fixa de segunda a sexta. O folguista cobre a faixa de quem está de folga. Estagiários acompanham a faixa do seu professor, só de segunda a sexta.</div></div>
   <div class="panel"><h2>Professores <span class="pill">${P.length}</span></h2>
     <div class="scroll"><table class="list"><thead><tr><th>Nome</th><th>Entrada</th><th>Saída</th><th>Horas/dia</th><th></th></tr></thead><tbody>
-    ${P.map(p=>`<tr><td><b>${esc(p.nome)}</b></td><td><input type="time" data-hora="${esc(p.id)}|inicio" value="${esc(p.inicio)}"></td><td><input type="time" data-hora="${esc(p.id)}|fim" value="${esc(p.fim)}"></td><td>${fmtH(dur(p.inicio,p.fim))}</td><td>${delBtn("equipe",p.id)}</td></tr>`).join("")||`<tr><td colspan="5" class="muted">Nenhum professor ainda.</td></tr>`}
+    ${P.map(p=>`<tr><td><input aria-label="Nome" data-hora="${esc(p.id)}|nome" value="${esc(p.nome)}" style="font-weight:700;width:100%"></td><td><input type="time" data-hora="${esc(p.id)}|inicio" value="${esc(p.inicio)}"></td><td><input type="time" data-hora="${esc(p.id)}|fim" value="${esc(p.fim)}"></td><td>${fmtH(dur(p.inicio,p.fim))}</td><td>${delBtn("equipe",p.id)}</td></tr>`).join("")||`<tr><td colspan="5" class="muted">Nenhum professor ainda.</td></tr>`}
     </tbody></table></div>
     <form id="fProf" class="row">
       <label class="f" style="flex:1 1 180px">Nome<input id="pNome" required></label>
@@ -563,15 +585,15 @@ function viewEquipe(){
   </div>
   <div class="grid2">
   <div class="panel"><h2>Folguista</h2>
-    ${F.length?`<table class="list"><tbody>${F.map(p=>`<tr><td><b>${esc(p.nome)}</b><div class="muted">Cobre a faixa de quem folga de seg a sex</div></td><td>${delBtn("equipe",p.id)}</td></tr>`).join("")}</tbody></table>`:`<div class="empty">Nenhum folguista.</div>`}
+    ${F.length?`<table class="list"><tbody>${F.map(p=>`<tr><td><input aria-label="Nome" data-hora="${esc(p.id)}|nome" value="${esc(p.nome)}" style="font-weight:700;width:100%"><div class="muted">Cobre a faixa de quem folga de seg a sex</div></td><td>${delBtn("equipe",p.id)}</td></tr>`).join("")}</tbody></table>`:`<div class="empty">Nenhum folguista.</div>`}
     <form id="fFolg" class="row"><label class="f" style="flex:1 1 180px">Nome<input id="fNome" required></label><button class="btn pri">Adicionar</button></form>
   </div>
   <div class="panel"><h2>Estagiários <span class="pill">${E.length}</span></h2>
-    ${E.length?`<table class="list"><tbody>${E.map(e=>`<tr><td><b>${esc(e.nome)}</b></td><td><label class="f"><span class="h">Acompanha</span><select data-par="${esc(e.id)}"><option value="">—</option>${optsProf(e.parId)}</select></label></td><td>${delBtn("equipe",e.id)}</td></tr>`).join("")}</tbody></table>`:`<div class="empty">Nenhum estagiário.</div>`}
+    ${E.length?`<table class="list"><tbody>${E.map(e=>`<tr><td><input aria-label="Nome" data-hora="${esc(e.id)}|nome" value="${esc(e.nome)}" style="font-weight:700;width:100%"></td><td><label class="f"><span class="h">Acompanha</span><select data-par="${esc(e.id)}"><option value="">—</option>${optsProf(e.parId)}</select></label></td><td>${delBtn("equipe",e.id)}</td></tr>`).join("")}</tbody></table>`:`<div class="empty">Nenhum estagiário.</div>`}
     <form id="fEst" class="row"><label class="f" style="flex:1 1 160px">Nome<input id="eNome" required></label><label class="f" style="flex:1 1 180px">Acompanha<select id="ePar">${optsProf("")}</select></label><button class="btn pri">Adicionar</button></form>
   </div></div>
   <div class="panel"><h2>Turnos de fim de semana</h2>
-    <span class="muted mini">Giram entre os professores fixos. Cada um faz no máximo um por semana e folga o outro dia.</span>
+    <span class="muted mini">Giram entre os professores fixos (o folguista não entra). Cada um faz no máximo um por semana e folga o outro dia. Quem trabalha no domingo folga na segunda seguinte.</span>
     <form id="fFds" class="row">
       ${slots.map((s,i)=>`<label class="f">${s.dia===0?"Domingo":"Sábado"} · entrada<input type="time" id="fi${i}" value="${esc(s.i)}"></label><label class="f">saída<input type="time" id="ff${i}" value="${esc(s.f)}"></label><span style="width:12px"></span>`).join("")}
       <button class="btn">Salvar horários</button></form>
@@ -672,6 +694,95 @@ function imagemEscala(){
   return c;
 }
 
+/* ---------- exportação editável ---------- */
+function textoCelula(p,d){
+  const all=escalaDia(d), es=all.filter(x=>x.p===p.id), aus=(all.ausentes||[]).find(z=>z.p===p.id);
+  if(aus&&!es.length)return (TIPOS[aus.tipo]||"Ausente").toUpperCase();
+  if(!es.length)return (d.getDay()===0||d.getDay()===6)?"—":"FOLGA";
+  const x=es[0]; let t=faixa(x.i,x.f);
+  if(x.t==="cobre"||x.t==="subst"||x.t==="estende")t+=" (cobre "+((byId("equipe",x.c)||{}).nome||"").split(" ")[0]+")";
+  return t;
+}
+function tipoCelula(p,d){const es=escalaDia(d).filter(x=>x.p===p.id);if(!es.length)return (d.getDay()===0||d.getDay()===6)?"vazio":"folga";const t=es[0].t;return t==="cobre"||t==="subst"||t==="estende"?"cobre":t==="fds"?"fds":"normal";}
+function gruposEscala(){return [["PROFESSORES",profs()],["FOLGUISTA",folguistas()],["ESTAGIÁRIOS",estagiarios()]].filter(g=>g[1].length);}
+const xmlEsc=t=>String(t).replace(/[<>&"]/g,c=>({"<":"&lt;",">":"&gt;","&":"&amp;",'"':"&quot;"}[c]));
+async function gerarXlsx(){
+  if(!window.JSZip)return null;
+  const [y,m]=ui.mes.split("-").map(Number);
+  const col=i=>{let s="";i++;while(i){const r=(i-1)%26;s=String.fromCharCode(65+r)+s;i=Math.floor((i-1)/26);}return s;};
+  /* estilos: 0 normal, 1 título, 2 cabeçalho, 3 nome, 4 grupo, 5 folga, 6 cobertura, 7 fim de semana, 8 célula normal, 9 legenda */
+  const ST={folga:5,cobre:6,fds:7,vazio:8,normal:8};
+  const sheets=[];
+  semanasDoMes(ui.mes).forEach((seg,wi)=>{
+    const ds=[...Array(7)].map((_,j)=>addDias(seg,j)); let rows=[]; let r=1;
+    const c=(ci,txt,st)=>`<c r="${col(ci)}${r}" t="inlineStr" s="${st}"><is><t xml:space="preserve">${xmlEsc(txt)}</t></is></c>`;
+    rows.push(`<row r="${r}" ht="24" customHeight="1">${c(0,`ESCALA DE ${MESES[m-1].toUpperCase()} ${y} · Semana ${wi+1} (${br(ds[0])} a ${br(ds[6])})`,1)}</row>`);r++;
+    rows.push(`<row r="${r}"></row>`);r++;
+    rows.push(`<row r="${r}" ht="20" customHeight="1">${c(0,"Nome",2)}${ds.map((d,j)=>c(j+1,DSEML[d.getDay()]+" "+br(d),2)).join("")}</row>`);r++;
+    gruposEscala().forEach(([tit,l])=>{
+      rows.push(`<row r="${r}">${c(0,tit,4)}${ds.map((d,j)=>c(j+1,"",4)).join("")}</row>`);r++;
+      l.forEach(p=>{rows.push(`<row r="${r}" ht="18" customHeight="1">${c(0,p.nome,3)}${ds.map((d,j)=>c(j+1,textoCelula(p,d),ST[tipoCelula(p,d)])).join("")}</row>`);r++;});
+    });
+    r++;rows.push(`<row r="${r}">${c(0,"Cinza = folga · Amarelo = cobertura · Azul = fim de semana. Pode editar à vontade.",9)}</row>`);
+    sheets.push({nome:`Semana ${wi+1}`,xml:`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetViews><sheetView workbookViewId="0"><pane ySplit="3" xSplit="1" topLeftCell="B4" activePane="bottomRight" state="frozen"/></sheetView></sheetViews><cols><col min="1" max="1" width="26" customWidth="1"/><col min="2" max="8" width="19" customWidth="1"/></cols><sheetData>${rows.join("")}</sheetData><pageSetup orientation="landscape" paperSize="9" fitToWidth="1"/></worksheet>`});
+  });
+  const fills=['<fill><patternFill patternType="none"/></fill>','<fill><patternFill patternType="gray125"/></fill>']
+    .concat(["EDEDEE","F5F5F5","D9D9D9","FFF2CC","DEEAF6"].map(h=>`<fill><patternFill patternType="solid"><fgColor rgb="FF${h}"/><bgColor indexed="64"/></patternFill></fill>`));
+  const styles=`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<fonts count="4"><font><sz val="10"/><name val="Arial"/></font><font><b/><sz val="14"/><name val="Arial"/></font><font><b/><sz val="10"/><name val="Arial"/></font><font><i/><sz val="9"/><color rgb="FF64646B"/><name val="Arial"/></font></fonts>
+<fills count="${fills.length}">${fills.join("")}</fills>
+<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color rgb="FFBFBFBF"/></left><right style="thin"><color rgb="FFBFBFBF"/></right><top style="thin"><color rgb="FFBFBFBF"/></top><bottom style="thin"><color rgb="FFBFBFBF"/></bottom><diagonal/></border></borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="10">
+<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>
+<xf numFmtId="0" fontId="2" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+<xf numFmtId="0" fontId="2" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
+<xf numFmtId="0" fontId="2" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>
+<xf numFmtId="0" fontId="2" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+<xf numFmtId="0" fontId="0" fillId="5" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+<xf numFmtId="0" fontId="0" fillId="6" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+<xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/>
+</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+  const z=new window.JSZip();
+  z.file("[Content_Types].xml",`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((_,i)=>`<Override PartName="/xl/worksheets/sheet${i+1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")}</Types>`);
+  z.file("_rels/.rels",'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>');
+  z.file("xl/workbook.xml",`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheets.map((sh,i)=>`<sheet name="${xmlEsc(sh.nome)}" sheetId="${i+1}" r:id="rId${i+1}"/>`).join("")}</sheets></workbook>`);
+  z.file("xl/_rels/workbook.xml.rels",`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_,i)=>`<Relationship Id="rId${i+1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i+1}.xml"/>`).join("")}<Relationship Id="rId${sheets.length+1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`);
+  z.file("xl/styles.xml",styles);
+  sheets.forEach((sh,i)=>z.file(`xl/worksheets/sheet${i+1}.xml`,sh.xml));
+  return await z.generateAsync({type:"blob",mimeType:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
+}
+function gerarPdfEditavel(){
+  if(!window.jspdf)return null;
+  const [y,m]=ui.mes.split("-").map(Number);
+  const doc=new window.jspdf.jsPDF({orientation:"landscape",unit:"pt",format:"a4"});
+  const M=28,NW=150,HW=0,W=842-2*M,CW=(W-NW)/7,RH=20;
+  const fill={folga:[217,217,217],cobre:[255,242,204],fds:[222,234,246]};
+  semanasDoMes(ui.mes).forEach((seg,wi)=>{
+    if(wi>0)doc.addPage();
+    const ds=[...Array(7)].map((_,j)=>addDias(seg,j)); let yy=M+10;
+    doc.setFont("helvetica","bold");doc.setFontSize(15);doc.text(`ESCALA DE ${MESES[m-1].toUpperCase()} ${y}`,M,yy);
+    doc.setFontSize(11);doc.text(`Semana ${wi+1} · ${br(ds[0])} a ${br(ds[6])}`,M,yy+18);
+    doc.setFont("helvetica","normal");doc.setFontSize(8);doc.text("Campos editáveis: clique em qualquer horário para alterar.",842-M,yy+18,{align:"right"});
+    yy+=30;
+    doc.setFillColor(237,237,238);doc.rect(M,yy,W,RH,"F");doc.setFont("helvetica","bold");doc.setFontSize(8.5);doc.text("Nome",M+6,yy+13);
+    ds.forEach((d,j)=>doc.text(DSEML[d.getDay()]+" "+br(d),M+NW+j*CW+CW/2,yy+13,{align:"center"}));yy+=RH;
+    gruposEscala().forEach(([tit,l])=>{
+      doc.setFillColor(245,245,245);doc.rect(M,yy,W,RH-4,"F");doc.setFontSize(7.5);doc.setTextColor(100);doc.text(tit,M+6,yy+11);doc.setTextColor(0);yy+=RH-4;
+      l.forEach(p=>{
+        doc.setFont("helvetica","bold");doc.setFontSize(8.5);doc.text(p.nome.length>28?p.nome.slice(0,27)+"…":p.nome,M+6,yy+13);
+        ds.forEach((d,j)=>{const x=M+NW+j*CW,tp=tipoCelula(p,d);if(fill[tp]){doc.setFillColor(...fill[tp]);doc.rect(x+1,yy+1,CW-2,RH-2,"F");}
+          const f=new doc.AcroFormTextField();f.fieldName=`s${wi+1}_${p.id}_${j}`;f.Rect=[x+2,yy+2,CW-4,RH-4];f.value=textoCelula(p,d);f.fontSize=7.5;f.textAlign="center";f.multiline=false;doc.addField(f);});
+        doc.setDrawColor(210);doc.line(M,yy+RH,M+W,yy+RH);yy+=RH;
+      });
+    });
+    doc.setFont("helvetica","normal");doc.setFontSize(7.5);doc.text("Cinza = folga · Amarelo = cobertura · Azul = fim de semana",M,yy+14);
+  });
+  return doc.output("blob");
+}
+
 /* ---------- render ---------- */
 const VIEWS={escala:viewEscala,ausencias:viewAusencias,equipe:viewEquipe};
 function render(){
@@ -694,7 +805,7 @@ const main=$("#main");
 main.addEventListener("change",async e=>{
   const t=e.target;
   if(t.id==="mes"&&t.value){ui.mes=t.value;ui.zapTxt=null;render();return;}
-  if(t.dataset.hora&&t.value){const [id,campo]=t.dataset.hora.split("|");await upd("equipe",id,{[campo]:t.value});toast("Horário atualizado");return;}
+  if(t.dataset.hora&&t.value){const [id,campo]=t.dataset.hora.split("|");await upd("equipe",id,{[campo]:campo==="nome"?t.value.trim():t.value});toast(campo==="nome"?"Nome atualizado":"Horário atualizado");return;}
   if(t.dataset.par!==undefined){await upd("equipe",t.dataset.par,{parId:t.value});toast("Estagiário atualizado");return;}
 });
 main.addEventListener("submit",async e=>{
@@ -706,6 +817,10 @@ main.addEventListener("submit",async e=>{
     if(v("auF")<v("auI")){toast("A data final é antes da inicial.");return;}
     await add("ausencias",{pessoaId:v("auP"),tipo:v("auT"),inicio:v("auI"),fim:v("auF"),substitutoId:v("auS"),obs:v("auO")});
     toast("Registrado. A escala desses dias foi ajustada.");}
+  if(id==="fExtra"){
+    const e=ui.edit; if(!e)return; if(v("exF")<=v("exI")&&v("exF")!=="00:00"){toast("A saída precisa ser depois da entrada.");return;}
+    await setDoc("ajustes",e.ds+"_novo_"+e.pid,{data:e.ds,novo:true,para:e.pid,i:v("exI"),f:v("exF")});
+    toast("Horário colocado só neste dia. A escala automática continua valendo nos outros dias.");return;}
   if(id==="fAjuste"){
     const e=ui.edit; const d=new Date(+e.ds.slice(0,4),+e.ds.slice(5,7)-1,+e.ds.slice(8,10));
     const all=escalaDia(d); const p=byId("equipe",e.pid);
@@ -723,9 +838,13 @@ main.addEventListener("click",async e=>{
   if(t.dataset.cel){const [ds,pid]=t.dataset.cel.split("|");ui.edit=(ui.edit&&ui.edit.ds===ds&&ui.edit.pid===pid)?null:{ds,pid};render();
     const ed=document.querySelector(".editor");ed&&ed.scrollIntoView({block:"nearest"});return;}
   if(t.id==="fecharEd"){ui.edit=null;render();return;}
+  if(t.dataset.tirardia){const e=ui.edit;const d=new Date(+e.ds.slice(0,4),+e.ds.slice(5,7)-1,+e.ds.slice(8,10));const all=escalaDia(d);const p=byId("equipe",e.pid);
+    const slot=all.find(x=>x.p===p.id);if(!slot)return;
+    await setDoc("ajustes",e.ds+"_"+slot.orig,{data:e.ds,de:slot.orig,para:"__folga",i:slot.i,f:slot.f});toast("Ficou de folga neste dia. O horário ficou sem professor: escolha quem cobre clicando na célula vazia de outra pessoa.");return;}
   if(t.dataset.desfaz){await del("ajustes",t.dataset.desfaz);toast("Ajuste desfeito");return;}
-  if(t.dataset.ausdia){const e=ui.edit;await add("ausencias",{pessoaId:e.pid,tipo:t.dataset.ausdia,inicio:e.ds,fim:e.ds,substitutoId:"",obs:"Registrado pela escala"});
-    toast(t.dataset.ausdia==="falta"?"Falta registrada. Substituto escolhido automaticamente.":"Atestado registrado. Ajuste o período na aba Atestados e faltas.");return;}
+  if(t.dataset.ausdia){const e=ui.edit;const subEl=document.getElementById("ausSub");const subId=subEl?subEl.value:"";
+    await add("ausencias",{pessoaId:e.pid,tipo:t.dataset.ausdia,inicio:e.ds,fim:e.ds,substitutoId:subId,obs:"Registrado pela escala"});
+    toast((t.dataset.ausdia==="falta"?"Falta registrada. ":"Atestado registrado. ")+(subId?((byId("equipe",subId)||{}).nome||"")+" cobre este horário.":"O app escolheu quem cobre.")+(t.dataset.ausdia==="atestado"?" Ajuste o período na aba Atestados e faltas.":""));return;}
   if(t.dataset.askdel){ui.pendingDel=t.dataset.askdel;render();return;}
   if(t.dataset.del){const [c,id]=t.dataset.del.split("/");ui.pendingDel=null;await del(c,id);toast("Excluído");return;}
   if(t.id==="salvarEsc"){
@@ -735,6 +854,14 @@ main.addEventListener("click",async e=>{
   if(t.id==="refazer"){ui.pendingDel="refazer";render();return;}
   if(t.id==="refazerOk"){ui.pendingDel=null;await del("escalasFaixa",ui.mes);toast("Voltou para a escala automática");return;}
   if(t.id==="zap"){const txt=textoZap();navigator.clipboard.writeText(txt).then(()=>toast("Escala copiada. Cole no grupo do WhatsApp."),()=>{ui.zapTxt=txt;render();});return;}
+  if(t.id==="xlsx"||t.id==="pdfed"){
+    if(!profs().length){toast("Cadastre a equipe primeiro.");return;}
+    const blob=t.id==="xlsx"?await gerarXlsx():gerarPdfEditavel(); if(!blob){toast("Não foi possível gerar o arquivo agora.");return;}
+    const nome="escala-"+ui.mes+(t.id==="xlsx"?".xlsx":"-editavel.pdf");
+    let dl=null;try{dl=await window.claude?.use?.("downloads");}catch(_){}
+    if(!dl){toast("Download indisponível aqui.");return;}
+    try{await dl.save({filename:nome,data:blob});toast("Arquivo salvo.");}catch(err){toast("Download cancelado");}
+    return;}
   if(t.id==="png"||t.id==="pdf"){
     if(!profs().length){toast("Cadastre a equipe primeiro.");return;}
     const c=imagemEscala(); let blob, nome="escala-"+ui.mes;

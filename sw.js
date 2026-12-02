@@ -1,6 +1,6 @@
 /* Gestão — funciona sem internet e se atualiza sozinho.
    Ao mandar uma versão nova, troque o número abaixo (-v1 → -v2). */
-const CACHE = "unidade-v1";
+const CACHE = "unidade-v3";
 const ARQUIVOS = [
   "./", "./index.html", "./manifest.webmanifest",
   "./icone-180.png", "./icone-192.png", "./icone-512.png"
