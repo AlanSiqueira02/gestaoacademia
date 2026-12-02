@@ -371,7 +371,7 @@ function fdsSlots(){const c=byId("config","fds");return (c&&Array.isArray(c.slot
 /* ---------- gerador ----------
    Regras (EC 141/2026 e CLT):
    - o folguista trabalha de seg a sex: seg e ter faz o horário de reforço (coringa), de qua a sex cobre as folgas;
-   - quem pega fim de semana folga o outro dia do fim de semana + um dia entre quarta e sexta; quem trabalhou domingo folga na segunda;
+   - quem pega fim de semana folga o outro dia do fim de semana + um dia entre quarta e sexta; quem trabalhou domingo folga um dia de seg a sex da semana seguinte;
    - os turnos de sábado e domingo giram entre os professores fixos (cada um faz no máximo 1 por semana);
    - quem não pega fim de semana folga sábado e domingo; quem pega folga o outro dia do fim de semana → sempre 2+ folgas;
    - 11h de descanso entre um dia e outro (por isso a ordem das folgas na semana é escolhida com cuidado);
@@ -405,7 +405,7 @@ function gerarSemana(seg){
   const dias=[...Array(7)].map(()=>[]); const avisos=[];
   const n=Math.min(P.length,5);
   /* 1) folgas de dia útil (0=seg..4=sex).
-     - quem trabalhou no domingo da semana anterior folga nesta segunda (o folguista cobre);
+     - quem trabalhou no domingo da semana anterior pode trabalhar na segunda, mas folga um dia antes do sábado (o folguista cobre);
      - quem pega turno de fim de semana folga o outro dia do fim de semana + um dia entre quarta e sexta (o folguista cobre);
      - quem não pega fim de semana folga sábado e domingo e trabalha de segunda a sexta. */
   let folgaDia=new Array(P.length).fill(-1);
@@ -424,20 +424,22 @@ function gerarSemana(seg){
       out.push({i:hhm(ini),f:hhm(Math.min(ini+durRef,24)),ref:true});}
     return out;};
   if(n&&fg){
-    domAnt.forEach(pi=>folgaDia[pi]=0);
-    const precisa=noFds.filter(pi=>folgaDia[pi]<0);
+    /* quem pega fim de semana: folga entre quarta e sexta (só 3 folgas no meio da semana).
+       quem trabalhou no domingo passado e não pega fim de semana agora: folga na segunda ou terça (antes do sábado) */
+    const precisa=[...noFds,...domAnt.filter(pi=>!noFds.includes(pi))];
+    const diasDe=pi=>noFds.includes(pi)?[2,3,4]:[0,1];
     /* turno do folguista em cada dia útil: a faixa de quem folga, ou o reforço */
     const descansoFg=fd=>{const t=turnosFg(fd);for(let d=0;d<4;d++)if(!descansoOk(t[d].f,t[d+1].i))return false;return true;};
     const DIAS=[2,3,4]; let best=null,bs=-1e9;
     const rec=(k,usados,fd)=>{
-      if(k===precisa.length){if(!descansoFg(fd))return;let sc=0;precisa.forEach(pi=>{const alvo=DIAS[mod(pi+W,3)];sc-=Math.abs(fd[pi]-alvo);});if(sc>bs){bs=sc;best=fd.slice();}return;}
-      for(const d of DIAS)if(!usados.has(d)&&!domAnt.some(pi=>folgaDia[pi]===d)){usados.add(d);fd[precisa[k]]=d;rec(k+1,usados,fd);fd[precisa[k]]=-1;usados.delete(d);}
+      if(k===precisa.length){if(!descansoFg(fd))return;let sc=0;precisa.forEach(pi=>{if(noFds.includes(pi)){const alvo=DIAS[mod(pi+W,3)];sc-=Math.abs(fd[pi]-alvo);}});if(sc>bs){bs=sc;best=fd.slice();}return;}
+      for(const d of diasDe(precisa[k]))if(!usados.has(d)){usados.add(d);fd[precisa[k]]=d;rec(k+1,usados,fd);fd[precisa[k]]=-1;usados.delete(d);}
     };
     rec(0,new Set(),folgaDia.slice());
     if(best)folgaDia=best;
     else{avisos.push("Não deu para encaixar as folgas de quarta a sexta respeitando as 11h de descanso do folguista: confira os horários.");
-      precisa.forEach((pi,k)=>{if(k<3)folgaDia[pi]=DIAS[k];});}
-    precisa.forEach(pi=>{if(folgaDia[pi]<0)avisos.push(`${P[pi].nome}: sem folga de quarta a sexta nesta semana.`);});
+      const us=new Set();precisa.forEach(pi=>{const d=diasDe(pi).find(x=>!us.has(x));if(d!==undefined){us.add(d);folgaDia[pi]=d;}});}
+    precisa.forEach(pi=>{if(folgaDia[pi]<0)avisos.push(`${P[pi].nome}: sem folga de segunda a sexta nesta semana.`);});
   } else if(n&&!fg) avisos.push("Sem folguista cadastrado: as folgas de dia útil não têm quem cubra.");
   /* 2) seg a sex */
   for(let d=0;d<5;d++){
@@ -505,8 +507,6 @@ function escolherSubstituto(x,d,ocupados){
   for(const c of cands){
     const jaRef=trabalhaBase(c.id,d).some(z=>z.ref);
     if(trabalhaBase(c.id,d).filter(z=>!z.ref).length)continue;   /* já está trabalhando nesse dia (o reforço pode largar para cobrir) */
-    if(d.getDay()===0&&trabalhaBase(c.id,addDias(d,1)).length)continue;   /* domingo: não pode trabalhar na segunda */
-    if(d.getDay()===1&&trabalhaBase(c.id,addDias(d,-1)).length)continue;  /* segunda: não pode ter trabalhado no domingo */
     const ontem=trabalhaBase(c.id,addDias(d,-1)),amanha=trabalhaBase(c.id,addDias(d,1));
     if(ontem.length&&!descansoOk(ontem.reduce((a,z)=>hFim(z.f)>hFim(a)?z.f:a,"00:01"),x.i))continue;
     if(amanha.length&&!descansoOk(x.f,amanha.reduce((a,z)=>hIni(z.i)<hIni(a)?z.i:a,"23:59")))continue;
@@ -590,10 +590,11 @@ function conferir(p,seg){
     const hoje=dias[j]; const ontem=j===0?escalaDia(addDias(seg,-1)).filter(x=>x.p===p.id):dias[j-1];
     if(hoje.length&&ontem.length){const fimO=ontem.reduce((a,x)=>Math.max(a,hFim(x.f)),0),iniH=hoje.reduce((a,x)=>Math.min(a,hIni(x.i)),24);
       if((24-fimO)+iniH<11&&(24-fimO)+iniH>=0)prob.push(`${DSEM[addDias(seg,j).getDay()]}: só ${fmtH((24-fimO)+iniH)} de descanso`);}
-    if(j===0&&hoje.length&&ontem.length&&p.funcao!=="estagiario")prob.push("trabalhou domingo e segunda");
     const hd=hoje.reduce((s,x)=>s+dur(x.i,x.f),0);
     if(p.funcao==="estagiario"&&hd>6)prob.push(`${DSEM[addDias(seg,j).getDay()]}: ${fmtH(hd)} (estágio máx. 6h)`);
   }
+  if(p.funcao!=="estagiario"&&escalaDia(addDias(seg,-1)).some(x=>x.p===p.id)&&dias.slice(0,5).every(x=>x.length))
+    prob.push("trabalhou domingo e não folgou de segunda a sexta");
   return {trab,horas,prob,lim};
 }
 
@@ -698,7 +699,7 @@ function viewEscala(){
       return `<tr><td><b>${esc(l.p.nome)}</b></td><td>${funcaoLabel[l.p.funcao]}</td><td>${esc(hr)}</td><td class="h">${fmtH(l.hm)}</td><td>${l.dom}</td><td>${l.probs.length?l.probs.map(x=>`<span class="pill bad">${esc(x)}</span>`).join(" "):`<span class="pill ok">OK</span>`}</td></tr>`;}).join("")}
     </tbody></table></div>
     ${(()=>{const [yy,mm]=[y,m];const at=S.ausencias.filter(a=>a.inicio<=ymd(new Date(yy,mm,0))&&a.fim>=ymd(new Date(yy,mm-1,1)));return at.length?`<div class="note">Neste mês: ${at.map(a=>`${esc(byId("equipe",a.pessoaId)?.nome||"?")} — ${esc(TIPOS[a.tipo]||"Ausência")} de ${esc(a.inicio.slice(8)+"/"+a.inicio.slice(5,7))} a ${esc(a.fim.slice(8)+"/"+a.fim.slice(5,7))}`).join(" · ")}</div>`:"";})()}
-    <span class="muted mini">Quem trabalha no domingo folga na segunda seguinte. O folguista não entra no fim de semana. Turnos acima de 4h precisam de pausa de 15 minutos (CLT, art. 71). Limite semanal: 44h até 15/12/2026, 42h a partir de 16/12/2026 e 40h a partir de 16/12/2027. Estagiário: até 6h por dia e 30h por semana.</span></div>`;
+    <span class="muted mini">Quem trabalha no domingo folga um dia de segunda a sexta da semana seguinte. O folguista não entra no fim de semana. Turnos acima de 4h precisam de pausa de 15 minutos (CLT, art. 71). Limite semanal: 44h até 15/12/2026, 42h a partir de 16/12/2026 e 40h a partir de 16/12/2027. Estagiário: até 6h por dia e 30h por semana.</span></div>`;
   /* semanas */
   sems.forEach((seg,wi)=>{
     const ds=[...Array(7)].map((_,j)=>addDias(seg,j));
@@ -723,7 +724,7 @@ function viewEquipe(){
   const P=profs(),F=folguistas(),E=estagiarios(),slots=fdsSlots();
   const optsProf=sel=>P.map(p=>`<option value="${esc(p.id)}" ${p.id===sel?"selected":""}>${esc(p.nome)} (${esc(faixa(p.inicio,p.fim))})</option>`).join("");
   return `<div><div class="crumb">Escala 5x2 · Educação física</div><h1>Equipe e horários</h1>
-  <div class="muted">Cada professor tem uma faixa fixa de segunda a sexta. As folgas caem entre quarta e domingo (quem trabalhou domingo folga na segunda). O folguista cobre a faixa de quem está de folga. Estagiários acompanham a faixa do seu professor, só de segunda a sexta.</div></div>
+  <div class="muted">Cada professor tem uma faixa fixa de segunda a sexta. Só 3 folgas no meio da semana (quarta a sexta). Quem trabalhou domingo folga um dia de segunda a sexta da semana seguinte. O folguista cobre a faixa de quem está de folga. Estagiários acompanham a faixa do seu professor, só de segunda a sexta.</div></div>
   <div class="panel"><h2>Professores <span class="pill">${P.length}</span></h2>
     <div class="scroll"><table class="list"><thead><tr><th>Nome</th><th>Entrada</th><th>Saída</th><th>Horas/dia</th><th></th></tr></thead><tbody>
     ${P.map(p=>`<tr><td><input aria-label="Nome" data-hora="${esc(p.id)}|nome" value="${esc(p.nome)}" style="font-weight:700;width:100%"></td><td><input type="time" data-hora="${esc(p.id)}|inicio" value="${esc(p.inicio)}"></td><td><input type="time" data-hora="${esc(p.id)}|fim" value="${esc(p.fim)}"></td><td>${fmtH(dur(p.inicio,p.fim))}</td><td>${delBtn("equipe",p.id)}</td></tr>`).join("")||`<tr><td colspan="5" class="muted">Nenhum professor ainda.</td></tr>`}
@@ -737,7 +738,7 @@ function viewEquipe(){
   </div>
   <div class="grid2">
   <div class="panel"><h2>Folguista</h2>
-    ${F.length?`<table class="list"><tbody>${F.map(p=>`<tr><td><input aria-label="Nome" data-hora="${esc(p.id)}|nome" value="${esc(p.nome)}" style="font-weight:700;width:100%"><div class="muted">Seg a sex · folga sábado e domingo. Segunda e terça faz o reforço (e cobre quem faltar); de quarta a sexta cobre as folgas.</div>
+    ${F.length?`<table class="list"><tbody>${F.map(p=>`<tr><td><input aria-label="Nome" data-hora="${esc(p.id)}|nome" value="${esc(p.nome)}" style="font-weight:700;width:100%"><div class="muted">Seg a sex · folga sábado e domingo. Segunda e terça faz o reforço (e cobre quem faltar ou a folga de quem trabalhou domingo); de quarta a sexta cobre as folgas.</div>
       <div class="row" style="margin-top:6px"><label class="f">Reforço · entrada<input type="time" data-hora="${esc(p.id)}|inicio" value="${esc(p.inicio||"06:00")}"></label><label class="f">saída<input type="time" data-hora="${esc(p.id)}|fim" value="${esc(p.fim||"10:00")}"></label></div></td><td>${delBtn("equipe",p.id)}</td></tr>`).join("")}</tbody></table>`:`<div class="empty">Nenhum folguista.</div>`}
     <form id="fFolg" class="row"><label class="f" style="flex:1 1 180px">Nome<input id="fNome" required></label><button class="btn pri">Adicionar</button></form>
   </div>
@@ -746,7 +747,7 @@ function viewEquipe(){
     <form id="fEst" class="row"><label class="f" style="flex:1 1 160px">Nome<input id="eNome" required></label><label class="f" style="flex:1 1 180px">Acompanha<select id="ePar">${optsProf("")}</select></label><button class="btn pri">Adicionar</button></form>
   </div></div>
   <div class="panel"><h2>Turnos de fim de semana</h2>
-    <span class="muted mini">Giram entre os professores fixos (o folguista não entra). Cada um faz no máximo um por semana e folga o outro dia. Quem trabalha no domingo folga na segunda seguinte.</span>
+    <span class="muted mini">Giram entre os professores fixos (o folguista não entra). Cada um faz no máximo um por semana e folga o outro dia. Quem trabalha no domingo folga um dia de segunda a sexta da semana seguinte.</span>
     <form id="fFds" class="row">
       ${slots.map((s,i)=>`<label class="f">${s.dia===0?"Domingo":"Sábado"} · entrada<input type="time" id="fi${i}" value="${esc(s.i)}"></label><label class="f">saída<input type="time" id="ff${i}" value="${esc(s.f)}"></label><span style="width:12px"></span>`).join("")}
       <button class="btn">Salvar horários</button></form>
