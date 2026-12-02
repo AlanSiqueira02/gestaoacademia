@@ -473,7 +473,7 @@ function escalaEvento(d,esp){
   let out=base.map(x=>({...x,i:hh(Math.max(hIni(x.i),a)),f:hh(Math.min(hFim(x.f),b)),_ok:Math.min(hFim(x.f),b)>Math.max(hIni(x.i),a)})).filter(x=>x._ok).map(x=>{delete x._ok;return x;});
   const temProf=out.some(x=>{const pp=byId("equipe",x.p);return pp&&pp.funcao!=="estagiario";});
   if(!temProf){const P=profs();const prim=base.map(x=>byId("equipe",x.p)).find(pp=>pp&&pp.funcao!=="estagiario")||P[0];
-    if(prim)out.push({p:prim.id,i:esp.abre,f:esp.fecha,t:fd?"fds":"faixa"});}
+    if(prim){out.push({p:prim.id,i:esp.abre,f:esp.fecha,t:fd?"fds":"faixa"});if(!out.some(x=>(byId("equipe",x.p)||{}).funcao==="estagiario"))out=comEstagiarios(out);}}
   return out;
 }
 /* escala base de um dia: a salva (congelada) tem prioridade sobre a automática */
@@ -482,8 +482,16 @@ function baseDia(d){
   const esp=byId("diasEspeciais",ymd(d));
   if(esp){if(esp.tipo==="fechado")return [];const fd=d.getDay()===0||d.getDay()===6;
     if(esp.tipo==="evento")return escalaEvento(d,esp);
-    return (esp.turnos||[]).filter(t=>t.p&&byId("equipe",t.p)).map(t=>({p:t.p,i:t.i,f:t.f,t:fd?"fds":"faixa"}));}
+    return comEstagiarios((esp.turnos||[]).filter(t=>t.p&&byId("equipe",t.p)).map(t=>({p:t.p,i:t.i,f:t.f,t:fd?"fds":"faixa"})));}
   return baseNormal(d);
+}
+/* dia montado à mão sem nenhum estagiário escolhido: o estagiário de cada professor vem junto, no mesmo horário */
+function comEstagiarios(lista){
+  const temEst=lista.some(x=>(byId("equipe",x.p)||{}).funcao==="estagiario");
+  if(temEst)return lista;
+  const out=lista.slice();
+  lista.forEach(x=>estagiarios().filter(e=>e.parId===x.p&&!out.some(z=>z.p===e.id)).forEach(e=>out.push({p:e.id,i:x.i,f:x.f,t:x.t})));
+  return out;
 }
 /* escala normal do dia (salva ou automática), sem dias especiais */
 function baseNormal(d){
@@ -659,13 +667,13 @@ function painelEspecial(d){
   if(ui.espAberto!==ds)return `<div class="row" style="align-items:center;border-top:1px solid var(--line);padding-top:10px">
     ${esp?`<span class="pill warn">${esp.tipo==="evento"?"Evento":"Dia especial"}${esp.motivo?": "+esc(esp.motivo):""}${esp.tipo==="fechado"?" · academia fechada":esp.tipo==="evento"?" · das "+fh(esp.abre)+" às "+fh(esp.fecha):""}</span>`:`<span class="muted mini">Feriado, confraternização ou horário diferente?</span>`}
     <button class="btn sm" data-espabrir="${ds}">${esp?"Editar o funcionamento deste dia":"Mudar o funcionamento deste dia"}</button></div>`;
-  const pessoas=todosOrd().filter(x=>x.funcao!=="estagiario");
+  const pessoas=todosOrd();
   return `<form id="fEsp" style="border-top:1px solid var(--line);padding-top:10px;display:flex;flex-direction:column;gap:10px">
     <b>Funcionamento de ${DSEML[d.getDay()].toLowerCase()} ${br(d)}</b>
     <div class="row"><label class="f" style="flex:1 1 220px">Motivo<input id="espMot" value="${esc((esp&&esp.motivo)||"")}" placeholder="Ex.: Confraternização, Feriado de Natal"></label>
       <label class="f">A academia<select id="espTipo"><option value="aberto">abre em horário especial</option><option value="fechado" ${esp&&esp.tipo==="fechado"?"selected":""}>fica fechada</option></select></label></div>
-    <span class="muted mini">Quem trabalha neste dia e em que horário. Só vale para este dia; o resto da escala continua automático.</span>
-    ${ui.espRows.map((r,k)=>`<div class="row" style="align-items:flex-end"><label class="f" style="flex:1 1 200px">Quem<select data-er="${k}|p"><option value="">Escolha</option>${pessoas.map(x=>`<option value="${esc(x.id)}" ${x.id===r.p?"selected":""}>${esc(x.nome)}${x.funcao==="folguista"?" (folguista)":""}</option>`).join("")}</select></label>
+    <span class="muted mini">Quem trabalha neste dia e em que horário (professores e estagiários). Se você não colocar nenhum estagiário, o estagiário de cada professor vem junto no mesmo horário. Só vale para este dia; o resto da escala continua automático.</span>
+    ${ui.espRows.map((r,k)=>`<div class="row" style="align-items:flex-end"><label class="f" style="flex:1 1 200px">Quem<select data-er="${k}|p"><option value="">Escolha</option>${pessoas.map(x=>`<option value="${esc(x.id)}" ${x.id===r.p?"selected":""}>${esc(x.nome)}${x.funcao==="folguista"?" (folguista)":x.funcao==="estagiario"?" (estagiário)":""}</option>`).join("")}</select></label>
       <label class="f">Entrada<input type="time" data-er="${k}|i" value="${esc(r.i)}"></label><label class="f">Saída<input type="time" data-er="${k}|f" value="${esc(r.f)}"></label>
       <button type="button" class="btn sm ghost" data-errem="${k}">Remover</button></div>`).join("")}
     <div class="row"><button type="button" class="btn sm" id="espAdd">+ Turno</button><button class="btn pri">Salvar este dia</button>
@@ -766,7 +774,7 @@ function viewEventos(){
   const fut=lista.filter(e=>e.data>=hoje), pas=lista.filter(e=>e.data<hoje).reverse().slice(0,10);
   const dt=s=>{const d=new Date(+s.slice(0,4),+s.slice(5,7)-1,+s.slice(8,10));return DSEML[d.getDay()]+", "+s.split("-").reverse().join("/");};
   const desc=e=>e.tipo==="fechado"?"Academia fechada":e.tipo==="evento"?`Abre das ${fh(e.abre)} às ${fh(e.fecha)}`:`Escala montada à mão (${(e.turnos||[]).length} turno(s))`;
-  const quem=e=>{const d=new Date(+e.data.slice(0,4),+e.data.slice(5,7)-1,+e.data.slice(8,10));return escalaDia(d).filter(x=>x.p&&(byId("equipe",x.p)||{}).funcao!=="estagiario").map(x=>`${(byId("equipe",x.p)||{}).nome||"?"} ${faixa(x.i,x.f)}`).join(" · ")||"ninguém";};
+  const quem=e=>{const d=new Date(+e.data.slice(0,4),+e.data.slice(5,7)-1,+e.data.slice(8,10));return escalaDia(d).filter(x=>x.p).map(x=>`${(byId("equipe",x.p)||{}).nome||"?"}${(byId("equipe",x.p)||{}).funcao==="estagiario"?" (estagiário)":""} ${faixa(x.i,x.f)}`).join(" · ")||"ninguém";};
   const linha=e=>`<tr><td><b>${esc(dt(e.data))}</b></td><td>${esc(e.motivo||"—")}</td><td>${esc(desc(e))}</td><td class="mini">${esc(quem(e))}</td><td style="white-space:nowrap"><button class="btn sm" data-evver="${esc(e.data)}">Ver na escala</button> ${delBtn("diasEspeciais",e.data)}</td></tr>`;
   return `<div><div class="crumb">Escala 5x2 · Educação física</div><h1>Eventos e feriados</h1>
   <div class="muted">Escolha o dia e o horário em que a academia funciona. A escala daquele dia se ajusta sozinha: fica quem já estava escalado no horário do evento. O resto continua automático.</div></div>
@@ -1035,7 +1043,7 @@ main.addEventListener("click",async e=>{
   if(t.id==="fecharEd"){ui.edit=null;render();return;}
   if(t.dataset.evver){ui.mes=t.dataset.evver.slice(0,7);view="escala";try{history.replaceState(null,"","#escala");}catch(_){}render();window.scrollTo(0,0);return;}
   if(t.dataset.espabrir){const ds=t.dataset.espabrir;const d=new Date(+ds.slice(0,4),+ds.slice(5,7)-1,+ds.slice(8,10));const esp=byId("diasEspeciais",ds);
-    ui.espRows=esp?JSON.parse(JSON.stringify(esp.turnos||[])):escalaDia(d).filter(x=>x.p&&(byId("equipe",x.p)||{}).funcao!=="estagiario").map(x=>({p:x.p,i:x.i,f:x.f}));
+    ui.espRows=esp?JSON.parse(JSON.stringify(esp.turnos||[])):escalaDia(d).filter(x=>x.p).map(x=>({p:x.p,i:x.i,f:x.f}));
     if(!ui.espRows.length)ui.espRows=[{p:"",i:"08:00",f:"13:00"}];ui.espAberto=ds;render();return;}
   if(t.id==="espAdd"){ui.espRows.push({p:"",i:"08:00",f:"13:00"});render();return;}
   if(t.dataset.errem!==undefined){ui.espRows.splice(+t.dataset.errem,1);render();return;}
