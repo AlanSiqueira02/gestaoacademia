@@ -299,8 +299,8 @@ async function escolherConta(ses){
   let pref=null;try{pref=localStorage.getItem(CONTA_KEY);}catch(e){}
   let c=contas.find(x=>x.dono===pref);
   if(!c&&contas.length>1){
-    /* abre a conta que tem os dados deste app: primeiro a própria, depois as compartilhadas */
-    const ordem=contas.filter(x=>x.propria).concat(contas.filter(x=>!x.propria));
+    /* abre a conta que tem os dados deste app: primeiro as compartilhadas, depois a própria */
+    const ordem=contas.filter(x=>!x.propria).concat(contas.filter(x=>x.propria));
     for(const x of ordem){try{const {data}=await sb.from("registros").select("id").eq("owner",x.dono).in("colecao",COLS).limit(1);if(data&&data.length){c=x;break;}}catch(e){}}
   }
   c=c||contas.find(x=>x.propria)||contas[0];
@@ -349,6 +349,13 @@ function migrar(){
     COLS.forEach(c=>(LEGADO[c]||[]).forEach(x=>{if(x&&x.id){const i=S[c].findIndex(y=>y.id===x.id);if(i<0)S[c].push(x);gravar({t:"up",c,id:x.id,d:limpo(x)});}}));
     try{localStorage.setItem(LS_KEY+"-enviado",localStorage.getItem(LS_KEY)||"");localStorage.removeItem(LS_KEY);}catch(e){}
     LEGADO=null; toast("Os dados deste aparelho foram para a nuvem. Agora tudo atualiza sozinho em qualquer aparelho.");
+  }
+  /* conta própria sem equipe: recupera a cópia do aparelho ou a equipe padrão da academia */
+  if(!S.equipe.length&&contaAtual().propria){
+    let rec=null;try{rec=JSON.parse(localStorage.getItem(LS_KEY+"-enviado")||"null");}catch(e){}
+    if(!(rec&&Array.isArray(rec.equipe)&&rec.equipe.length))rec={"equipe": [{"id": "p1", "nome": "Iracema", "funcao": "professor", "inicio": "05:00", "fim": "09:00"}, {"id": "p2", "nome": "Priscila", "funcao": "professor", "inicio": "08:00", "fim": "12:00"}, {"id": "p3", "nome": "Flávia", "funcao": "professor", "inicio": "12:00", "fim": "16:00"}, {"id": "p4", "nome": "Beatriz", "funcao": "professor", "inicio": "16:00", "fim": "20:00"}, {"id": "p5", "nome": "Rafael", "funcao": "professor", "inicio": "20:00", "fim": "00:00"}, {"id": "f1", "nome": "Marcelo Odaguiri", "funcao": "folguista"}, {"id": "e1", "nome": "Armstron", "funcao": "estagiario", "parId": "p1"}, {"id": "e2", "nome": "Filipe", "funcao": "estagiario", "parId": "p2"}, {"id": "e3", "nome": "Kevlin", "funcao": "estagiario", "parId": "p3"}, {"id": "e4", "nome": "Sara", "funcao": "estagiario", "parId": "p4"}, {"id": "e5", "nome": "Caetano", "funcao": "estagiario", "parId": "p5"}], "config": [{"id": "fds", "slots": [{"dia": 6, "i": "08:00", "f": "13:00"}, {"dia": 6, "i": "13:00", "f": "18:00"}, {"dia": 0, "i": "08:00", "f": "13:00"}]}]};
+    COLS.forEach(c=>(rec[c]||[]).forEach(x=>{if(x&&x.id){S[c].push(x);gravar({t:"up",c,id:x.id,d:limpo(x)});}}));
+    toast("Equipe da academia restaurada. A escala foi montada de novo automaticamente.");
   }
   S.equipe.forEach(x=>{if(x&&x.funcao==="professor"&&/^bernardo$/i.test(String(x.nome||"").trim()))upd("equipe",x.id,{nome:"Beatriz"});});
 }
