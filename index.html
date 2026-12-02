@@ -415,17 +415,19 @@ function gerarSemana(seg){
   const fg=F[0];
   const REF={i:(fg&&fg.inicio)||"06:00",f:(fg&&fg.fim)||"10:00"};
   const hhm=h=>pad(Math.floor(h)%24)+":"+pad(Math.round((h%1)*60));
-  /* turno do folguista em cada dia útil: a faixa de quem folga ou o reforço (horário fixo) */
+  /* turno do folguista em cada dia útil: a faixa de quem folga ou o reforço;
+     se ele saiu tarde de uma cobertura no dia anterior, o reforço começa mais tarde (mesma duração) */
   const turnosFg=fd=>{const out=[];const durRef=hFim(REF.f)-hIni(REF.i)>0?hFim(REF.f)-hIni(REF.i):24+hFim(REF.f)-hIni(REF.i);
     for(let d=0;d<5;d++){const i=P.findIndex((pp,k)=>k<n&&fd[k]===d);
       if(i>=0){out.push({i:P[i].inicio,f:P[i].fim});continue;}
-      out.push({i:REF.i,f:REF.f,ref:true});}
+      let ini=hIni(REF.i);if(d>0)ini=Math.max(ini,hFim(out[d-1].f)-13);   /* saiu tarde ontem: entra mais tarde (11h de descanso) */
+      out.push({i:hhm(ini),f:hhm(Math.min(ini+durRef,24)),ref:true});}
     return out;};
   if(n&&fg){
     domAnt.forEach(pi=>folgaDia[pi]=0);
     const precisa=noFds.filter(pi=>folgaDia[pi]<0);
     /* turno do folguista em cada dia útil: a faixa de quem folga, ou o reforço */
-    const descansoFg=fd=>{const t=turnosFg(fd);for(let d=1;d<4;d++)if(!descansoOk(t[d].f,t[d+1].i))return false;return true;};
+    const descansoFg=fd=>{const t=turnosFg(fd);for(let d=0;d<4;d++)if(!descansoOk(t[d].f,t[d+1].i))return false;return true;};
     const DIAS=[2,3,4]; let best=null,bs=-1e9;
     const rec=(k,usados,fd)=>{
       if(k===precisa.length){if(!descansoFg(fd))return;let sc=0;precisa.forEach(pi=>{const alvo=DIAS[mod(pi+W,3)];sc-=Math.abs(fd[pi]-alvo);});if(sc>bs){bs=sc;best=fd.slice();}return;}
